@@ -1,0 +1,4 @@
+node_modules/
+# Never commit the CFA books: they are licensed for your own use only.
+*.pdf
+*.cnote

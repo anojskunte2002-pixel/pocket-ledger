@@ -1,0 +1,88 @@
+# The Study Journal (CFA reading tracker)
+
+A small offline web app for the iPad. You import a CFA curriculum PDF (or a CollaNote `.cnote` export) once. The app splits it into
+
+**Subject → Learning Module → Section → Sub-section → Paragraphs · Examples · Knowledge Checks · Exhibits · Practice Questions**
+
+Then you read one item at a time, highlight with your finger or Apple Pencil, and tick each item off.
+
+It needs no login, no server and no AI. Your books and progress stay in the iPad's own storage. It keeps working when you're offline and doesn't depend on any Claude account.
+
+## Status
+
+| Part | State |
+|---|---|
+| Importer (PDF/.cnote → topic tree with counts) | Done, tested on Quant 2025 L2 (7 modules, 586 paras, 38 examples, 15 checks, 139 exhibits, 114 questions) |
+| Library, module checklist, progress bars | Done |
+| Reader (cut-outs of the real page), highlighter, Space = done & next, solutions for practice questions | Done |
+| My Highlights page per module | Done |
+| Reading timer (counts minutes while the reader is open) | Done; the data is saved, but not shown on a calendar yet |
+| Backup / restore file | Done |
+| Calendar, daily log (reading / video / practice), video log | Next |
+| "Open my OneNote notes" link per module | Next |
+| Notion export | Next |
+| Edit mode (merge / split a paragraph) | Next |
+
+## Use it on the iPad
+
+The app has to be served over HTTPS once so Safari can install it. After that it works offline.
+
+1. Create a free GitHub account of your own and a new **public** repository, for example `study-journal`.
+   - Only the app's code goes there. **Never upload CFA PDFs**, since they're licensed for your use only.
+   - `.gitignore` blocks `*.pdf` and `*.cnote` as a safety net.
+2. Upload everything in this folder except `node_modules/`. On GitHub: **Add file → Upload files**.
+3. Go to the repository's **Settings → Pages**, choose "Deploy from a branch", pick `main` and `/ (root)`, then save.
+4. After a minute, open `https://<your-name>.github.io/study-journal/` in Safari on the iPad.
+5. Tap **Share → Add to Home Screen**. From now on, open the app from that icon. Home-screen apps keep their storage much more reliably than ordinary Safari tabs.
+6. Tap **Import a book** and pick the PDF or `.cnote` from Files. A 380-page book takes a few seconds.
+
+## Daily use
+
+- **Library →** subject **→** module: every item has a checkbox. Tap the box to tick without reading, or tap the row to open it in the reader.
+- **In the reader:**
+  - **Space** or *Mark done & next* ticks the item and moves to the next unticked one.
+  - **← / →** move around.
+  - **H** or ✎ turns on the highlighter. Drag along lines to highlight; tap a highlight to remove it. An Apple Pencil drag always highlights.
+  - **Esc** goes back to the list.
+- **My highlights** (on each module page) collects all your highlighted lines. Use it when writing notes in OneNote.
+- **Settings → Save backup file** about once a week. Keep the file in iCloud Drive. *Restore* brings everything back on a new iPad.
+
+## For whoever maintains this
+
+There is no build step: it is plain HTML, CSS and JavaScript modules.
+
+```
+index.html, styles.css, sw.js, manifest.webmanifest
+src/app.js        screens, reader, highlighter, timer, backup
+src/importer.js   PDF → tree. Runs in the browser and in Node
+src/pdf.js        opens PDFs / .cnote zips, renders page cut-outs
+src/db.js         IndexedDB storage
+vendor/           pdf.js 4.10 (legacy build) and fflate, copied by tools/vendor.mjs
+tools/            import-cli.mjs (check a book from the terminal), vendor.mjs, icons.cjs
+```
+
+**Run it locally:**
+
+```
+npm install
+node tools/vendor.mjs                     # only after upgrading libraries
+python3 -m http.server 8765               # then open http://localhost:8765
+node tools/import-cli.mjs <book.pdf|.cnote>  # prints the tree and counts
+```
+
+### How the importer splits a book
+
+It uses the PDF's own bookmarks for modules, sections and sub-sections. Then it reads every line's font, size and position:
+
+| What it sees | What it makes |
+|---|---|
+| A line indented about 15pt from the margin, starting a sentence | A new **paragraph** |
+| A sentence that starts at the margin right after a heading, or after an exhibit or box when the previous paragraph had ended | A new **paragraph** |
+| Bulleted lists, numbered lists and equations | Kept with the paragraph that introduces them |
+| `EXAMPLE n`, `KNOWLEDGE CHECK`, `QUESTION SET`, `LEARNING MODULE OVERVIEW`, `CODE:` | One item for the whole shaded box |
+| `Exhibit n:` | One item for the figure or table |
+| Practice Problems | "Case" vignettes and numbered **questions**; each question is linked to its answer in Solutions |
+| Learning-outcome statements | Shown under section headings, not ticked |
+| References | Skipped |
+
+Item ids (for example `m3.s4.2.p1` = LM3, section 4, sub-section 2, paragraph 1) are what ticks and highlights are stored against. Re-importing the same book keeps them.
