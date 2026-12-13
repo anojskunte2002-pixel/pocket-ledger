@@ -31,6 +31,7 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Search across all books (exact words, phrases in quotes, word endings) | Done |
 | OneNote links per subject, module and part; "My notes" button in the reader | Done |
 | Import all new books in one go; subjects listed in curriculum order | Done |
+| a-Shell starts the server by itself when opened (via `~/Documents/.profile`) | Done |
 
 ## Use it on the iPad
 
@@ -69,6 +70,7 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Edit splits** (module page): *Join ↓* merges an item with the one below. To split, open the item, tap *✂ Split*, then tap the line where the new item starts. *Undo last edit* is on the module page.
 - **Progress:** pick your exam date and revision weeks. It shows days left, whether your last-7-day pace finishes reading in time, a progress-vs-plan chart, hours per week, all 10 subjects, when you study best, accuracy and reading speed. Tap or hover any chart for details.
 - **Settings → Export (CSV):** four spreadsheet files (Numbers, Excel or Notion).
+- **No typing in a-Shell:** the first run of `serve.py` adds two lines to `~/Documents/.profile`, which a-Shell runs every time it opens a window. From then on, opening a-Shell starts the server (and installs any newer zip). It skips starting a second copy if one is already running. Delete those two lines to turn it off.
 - **Importing on the iPad:** the iPad's file picker often refuses files from iCloud or other apps. Instead, move the `.pdf` / `.cnote` files into *On My iPad › a-Shell* (or a folder inside it, e.g. `a-Shell/books`). While `serve.py` is running, the app lists them with an **Import** button. `serve.py` only hands out `.pdf` and `.cnote` files from there.
 - **Search:** tap ⌕ Search (or press `/`). Every word must appear; use quotes for a phrase. Tap a result to open that paragraph.
 - **OneNote:** on a subject's page, open *My OneNote notes* and paste each module's *Copy Link to Page* link (and the subject's *Copy Link to Section*). In the reader, 📓 opens the closest one: this part → this module → whole subject. ✎ next to it links a single part.

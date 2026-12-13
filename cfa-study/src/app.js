@@ -26,7 +26,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13f (search, OneNote links, import all)';
+const APP_VERSION = '2026-12-13g (a-Shell starts by itself)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -233,7 +233,7 @@ async function fillAShellBooks() {
   const fresh = (list || []).filter((b) => !have.has(b.name));
   const again = '<button class="btn small" data-ab-again>Check again</button>';
   const html = list == null
-    ? `<p class="muted small"><b>a-Shell isn't answering.</b> The iPad pauses a-Shell soon after you leave it. Open a-Shell, run <code>python3 ~/Documents/study-journal/serve.py</code>, then come straight back here. This list refreshes by itself. ${again}</p>`
+    ? `<p class="muted small"><b>a-Shell isn't answering.</b> Just open a-Shell (it starts the journal by itself), then come straight back here. This list refreshes on its own. If nothing appears, close a-Shell fully and open it again. ${again}</p>`
     : !list.length
       ? `<p class="muted small">No books in a-Shell's folder yet. In the Files app, select your <b>.cnote</b> or PDF files → <b>Move</b> (or Copy) → <b>On My iPad › a-Shell</b>. ${again}</p>`
       : `<div class="eyebrow">Books in a-Shell's folder</div>${fresh.length > 1 ? `<button class="btn primary ab-all" data-ab-all>Import all ${fresh.length} new books</button>` : ''}<ul class="ab-list">${list.map((b) => `<li><span class="grow"><b>${esc(b.name)}</b> <span class="muted small">${(b.size / 1048576).toFixed(1)} MB</span></span>
@@ -252,7 +252,7 @@ function aShellSource(path, name) {
     read: async () => {
       let r;
       try { r = await fetch(`./_books/${path.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' }); } catch { r = { ok: false }; }
-      if (!r.ok) throw Object.assign(new Error('a-Shell could not hand over this file. Open a-Shell, run python3 ~/Documents/study-journal/serve.py, come straight back and tap Import again.'), { friendly: true });
+      if (!r.ok) throw Object.assign(new Error('a-Shell could not hand over this file. Open a-Shell (it starts by itself), come straight back and tap Import again.'), { friendly: true });
       return new Uint8Array(await r.arrayBuffer());
     },
   };

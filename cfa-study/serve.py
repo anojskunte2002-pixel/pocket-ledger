@@ -134,6 +134,30 @@ class Server(http.server.ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+# Start by itself: a-Shell runs ~/Documents/.profile every time it opens a window, so one line there
+# starts this server whenever a-Shell is opened. It first checks the server isn't already running
+# (a-Shell can't run two Python programs at once). Existing lines in .profile are kept.
+AUTOSTART_MARK = '# Study Journal: start the app server whenever a-Shell opens (delete these two lines to stop)'
+AUTOSTART_LINE = "sh -c 'curl -s -m 2 -o /dev/null http://127.0.0.1:8000/ || python3 ~/Documents/study-journal/serve.py'"
+def install_autostart():
+    on_ipad = 'APPDIR' in os.environ or os.uname().machine.startswith(('iPad', 'iPhone'))
+    if not (on_ipad or os.environ.get('STUDY_JOURNAL_AUTOSTART') == '1'):
+        return
+    profile = os.path.join(os.path.dirname(HERE), '.profile')
+    existing = ''
+    if os.path.exists(profile):
+        with open(profile, encoding='utf-8', errors='replace') as f:
+            existing = f.read()
+    if AUTOSTART_MARK in existing:
+        return
+    with open(profile, 'a', encoding='utf-8') as f:
+        f.write(('\n' if existing and not existing.endswith('\n') else '') + AUTOSTART_MARK + '\n' + AUTOSTART_LINE + '\n')
+    print('Set up: from now on, just opening a-Shell starts the Study Journal. No typing needed.', flush=True)
+try:
+    install_autostart()
+except Exception as e:
+    print('Could not set up the automatic start:', e, flush=True)
+
 try:
     with Server(('127.0.0.1', PORT), Handler) as httpd:
         print(f'Study Journal is running.  Open the Study Journal app now.', flush=True)
@@ -145,7 +169,7 @@ try:
         print('Keep a-Shell open (or side by side with the app) while you import.', flush=True)
         httpd.serve_forever()
 except OSError:
-    print(f'Port {PORT} is busy: the journal is probably already running. Open http://localhost:{PORT} in Safari.', flush=True)
+    print('The Study Journal server is already running. Open the Study Journal app.', flush=True)
     sys.exit(0)
 except KeyboardInterrupt:
     pass
