@@ -18,6 +18,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
+const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
+const localDay = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // ---------- loading ----------
 function indexSubject(rec) {
@@ -99,6 +101,11 @@ const routes = [
   [/^#\/r\/([^/]+)\/(.+)$/, viewReader],
   [/^#\/h\/([^/]+)\/([^/]+)$/, viewHighlights],
   [/^#\/settings$/, viewSettings],
+  [/^#\/today$/, () => viewDay(today())],
+  [/^#\/today\/([^/]+)\/([^/]+)$/, (sid, mid) => viewDay(today(), sid, mid)],
+  [/^#\/day\/(\d{4}-\d{2}-\d{2})$/, (d) => viewDay(d)],
+  [/^#\/calendar$/, () => viewCalendar(today().slice(0, 7))],
+  [/^#\/calendar\/(\d{4}-\d{2})$/, viewCalendar],
 ];
 let leaveView = null;
 async function route() {
@@ -118,8 +125,8 @@ window.addEventListener('hashchange', route);
 function shell(inner, { crumbs = [], wide = false } = {}) {
   const crumbHtml = crumbs.length ? `<nav class="crumbs" aria-label="Breadcrumb">${crumbs.map(([t, href]) => href ? `<a href="${href}">${esc(t)}</a>` : `<span>${esc(t)}</span>`).join('<i>/</i>')}</nav>` : '';
   return `<header class="topbar">
-      <a class="brand" href="#/"><span class="brand-mark">❦</span> The Study Journal</a>
-      <nav class="tabs"><a href="#/" class="${location.hash.length < 3 ? 'on' : ''}">Library</a><a href="#/settings" class="${location.hash === '#/settings' ? 'on' : ''}">Settings</a></nav>
+      <a class="brand" href="#/"><span class="brand-mark">❦</span><span class="brand-text"> The Study Journal</span></a>
+      <nav class="tabs">${[['#/', 'Library', location.hash.length < 3 || location.hash.startsWith('#/s/') || location.hash.startsWith('#/h/')], ['#/today', 'Today', location.hash.startsWith('#/today') || location.hash.startsWith('#/day/')], ['#/calendar', 'Calendar', location.hash.startsWith('#/calendar')], ['#/settings', 'Settings', location.hash === '#/settings']].map(([h, t, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</nav>
     </header>
     <main class="${wide ? 'wide' : ''}">${crumbHtml}${inner}</main>`;
 }
@@ -144,9 +151,9 @@ async function viewHome() {
   }
   const allItems = subs.flatMap(itemsOfSubject);
   const doneAll = subs.reduce((n, r) => n + countDone(r.id, itemsOfSubject(r)), 0);
-  const doneToday = [...state.progress.values()].filter((d) => d.slice(0, 10) === new Date().toISOString().slice(0, 10)).length;
-  const dayRec = await db.get('days', today());
-  const mins = Math.round((dayRec?.readingSec || 0) / 60);
+  const doneToday = [...state.progress.values()].filter((d) => localDay(d) === today()).length;
+  const t = await dayTotals(today());
+  const mins = t.total;
 
   const cards = subs.map((r) => {
     const items = itemsOfSubject(r);
@@ -163,7 +170,7 @@ async function viewHome() {
       <div><h1>Your CFA reading desk</h1><p class="muted">Pick up where you stopped, tick as you go.</p></div>
       <div class="stats">
         <div class="stat"><b>${doneToday}</b><span>done today</span></div>
-        <div class="stat"><b>${mins}</b><span>min read today</span></div>
+        <div class="stat"><b>${fmtMin(mins)}</b><span>studied today</span></div>
         <div class="stat"><b>${pct(doneAll, allItems.length)}%</b><span>overall</span></div>
       </div>
     </section>
@@ -265,6 +272,9 @@ async function viewModule(sid, mid) {
   const d = countDone(sid, items);
   const firstOpen = items.find((it) => !isDone(sid, it.id)) || items[0];
   const hl = (await db.all('highlights')).filter((h) => h.key.startsWith(`${sid}/${mid}.`) && h.marks.length).length;
+  const noteUrl = await db.meta(`onenote:${sid}/${mid}`);
+  const vids = (await db.all('videos')).filter((v) => v.subject === rec.title && v.moduleId === mid);
+  const vidMin = vids.reduce((n, v) => n + (+v.minutes || 0), 0);
   app.innerHTML = shell(`
     <div class="module-head">
       <div><div class="eyebrow">Learning Module ${m.num}</div><h1>${esc(m.title)}</h1>
@@ -272,11 +282,29 @@ async function viewModule(sid, mid) {
       <div class="module-actions">
         ${firstOpen ? `<a class="btn primary" href="#/r/${sid}/${encodeURIComponent(firstOpen.id)}">${d ? 'Continue' : 'Start reading'} →</a>` : ''}
         <a class="btn" href="#/h/${sid}/${mid}">My highlights${hl ? ` (${hl})` : ''}</a>
+        ${noteUrl ? `<a class="btn" href="${esc(noteUrl)}" target="_blank" rel="noopener">Open my notes ↗</a><button class="btn small" data-onenote title="Change OneNote link">✎</button>`
+          : `<button class="btn" data-onenote>Link my OneNote page</button>`}
+        <a class="btn" href="#/today/${sid}/${mid}">+ Log video</a>
       </div>
+    </div>
+    <p class="muted small module-meta">Videos for this module: ${vids.length ? `${vids.length} logged · ${fmtMin(vidMin)}` : 'none logged yet'}</p>
+    <div class="onenote-form card" hidden>
+      <h4>Link your OneNote page for LM${m.num}</h4>
+      <p class="muted small">In OneNote, open the page for this module, tap <b>⋯ → Copy Link to Page</b>, then paste it here.</p>
+      <div class="row"><input type="url" placeholder="Paste the OneNote link" value="${esc(noteUrl || '')}" data-onenote-url><button class="btn primary" data-onenote-save>Save</button>${noteUrl ? '<button class="btn danger" data-onenote-clear>Remove</button>' : ''}</div>
     </div>
     ${bar(d, items.length)}
     <div class="tree">${m.sections.map((s) => nodeBlock(sid, s, 0)).join('')}</div>
   `, { crumbs: [['Library', '#/'], [rec.title, `#/s/${sid}`], [`LM ${m.num}`]] });
+
+  const form = app.querySelector('.onenote-form');
+  app.querySelectorAll('[data-onenote]').forEach((b) => b.addEventListener('click', () => { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('input').focus(); }));
+  form.querySelector('[data-onenote-save]').addEventListener('click', async () => {
+    const url = form.querySelector('input').value.trim();
+    if (!/^(https?:|onenote:|ms-onenote:)/i.test(url)) { alert('That doesn\'t look like a OneNote link. In OneNote use ⋯ → Copy Link to Page.'); return; }
+    await db.meta(`onenote:${sid}/${mid}`, url); route();
+  });
+  form.querySelector('[data-onenote-clear]')?.addEventListener('click', async () => { await db.del('meta', `onenote:${sid}/${mid}`); route(); });
 
   app.querySelector('.tree').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-toggle]');
@@ -375,7 +403,7 @@ async function viewReader(sid, itemId) {
     else if (e.key === 'Escape') location.hash = `#/s/${sid}/${f.module.id}`;
   };
   document.addEventListener('keydown', onKey);
-  const stopTimer = startReadingTimer();
+  const stopTimer = startReadingTimer(sid);
   leaveView = () => { document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'hl-mode'); stopTimer(); };
 }
 
@@ -486,7 +514,7 @@ function attachHighlighter(wrap, overlay, ctx) {
 }
 
 // Counts reading time while the reader is open and you're active (pauses after 3 idle minutes).
-function startReadingTimer() {
+function startReadingTimer(sid) {
   let lastActive = Date.now(), pending = 0, stopped = false;
   const bump = () => { lastActive = Date.now(); };
   const evs = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'];
@@ -501,6 +529,8 @@ function startReadingTimer() {
     const d = today();
     const rec = (await db.get('days', d)) || { date: d, readingSec: 0 };
     rec.readingSec = (rec.readingSec || 0) + add;
+    rec.readingBySubject = rec.readingBySubject || {};
+    rec.readingBySubject[sid] = (rec.readingBySubject[sid] || 0) + add;
     await db.put('days', rec);
   }
   return () => { if (stopped) return; stopped = true; clearInterval(tick); evs.forEach((ev) => window.removeEventListener(ev, bump)); flush(); };
@@ -567,7 +597,7 @@ async function viewSettings() {
   }));
   app.querySelector('[data-backup]').addEventListener('click', async () => {
     const data = { app: 'cfa-study-journal', version: 1, savedAt: new Date().toISOString() };
-    for (const st of ['progress', 'highlights', 'days', 'meta']) data[st] = await db.all(st);
+    for (const st of BACKUP_STORES) data[st] = await db.all(st);
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -583,12 +613,261 @@ async function viewSettings() {
       const data = JSON.parse(await file.text());
       if (data.app !== 'cfa-study-journal') throw new Error('This is not a backup from this app.');
       if (!confirm('Restore this backup? It merges into what is already on this iPad.')) return;
-      for (const st of ['progress', 'highlights', 'days', 'meta']) for (const row of data[st] || []) await db.put(st, row);
+      for (const st of BACKUP_STORES) for (const row of data[st] || []) await db.put(st, row);
       await loadAll();
       alert('Backup restored.');
       route();
     } catch (err) { alert(`Couldn't restore: ${err.message}`); }
   });
+}
+
+
+// ---------- time helpers ----------
+const LEVEL2_SUBJECTS = ['Quantitative Methods', 'Economics', 'Financial Statement Analysis', 'Corporate Issuers', 'Equity Valuation',
+  'Fixed Income', 'Derivatives', 'Alternative Investments', 'Portfolio Management', 'Ethical and Professional Standards'];
+function fmtMin(m) {
+  m = Math.round(m || 0);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`;
+}
+const dayName = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const shiftDay = (d, n) => { const x = new Date(`${d}T12:00:00`); x.setDate(x.getDate() + n); return localDay(x.toISOString()); };
+
+// Reading = what you typed, otherwise what the reader timer counted. Video = sum of logged videos.
+function totalsFrom(rec, vids) {
+  const reading = rec?.readingMin != null && rec.readingMin !== '' ? +rec.readingMin : Math.round((rec?.readingSec || 0) / 60);
+  const video = vids.reduce((n, v) => n + (+v.minutes || 0), 0);
+  const practice = +(rec?.practiceMin || 0);
+  return { reading, video, practice, total: reading + video + practice };
+}
+async function dayTotals(date) {
+  const rec = await db.get('days', date);
+  const vids = await db.byIndex('videos', 'date', date);
+  return totalsFrom(rec, vids);
+}
+function itemsDoneOn(date) {
+  const out = [];
+  for (const [key, at] of state.progress) {
+    if (localDay(at) !== date) continue;
+    const i = key.indexOf('/');
+    const rec = state.subjects.get(key.slice(0, i));
+    const pos = rec?.index.get(key.slice(i + 1));
+    if (pos != null) out.push({ rec, at, ...rec.flat[pos] });
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+// ---------- day view (daily log + video log + what was covered) ----------
+async function viewDay(date, presetSid, presetMid) {
+  const rec = (await db.get('days', date)) || { date };
+  const vids = (await db.byIndex('videos', 'date', date)).sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+  const t = totalsFrom(rec, vids);
+  const timerMin = Math.round((rec.readingSec || 0) / 60);
+  const done = itemsDoneOn(date);
+  const isToday = date === today();
+
+  // group what was covered by subject › module
+  const groups = new Map();
+  for (const d of done) {
+    const k = `${d.rec.id}|${d.module.id}`;
+    if (!groups.has(k)) groups.set(k, { rec: d.rec, module: d.module, items: [] });
+    groups.get(k).items.push(d);
+  }
+  const kindsLine = (items) => {
+    const c = {};
+    for (const d of items) c[d.item.kind] = (c[d.item.kind] || 0) + 1;
+    return Object.entries(c).map(([k, n]) => `${n} ${KIND_NAMES[k].toLowerCase()}${n > 1 ? 's' : ''}`).join(' · ');
+  };
+  const covered = groups.size ? [...groups.values()].map((g) => `<div class="covered">
+      <div><b>${esc(g.rec.title)}</b> › <a href="#/s/${g.rec.id}/${g.module.id}">LM${g.module.num} ${esc(g.module.title)}</a></div>
+      <div class="muted small">${kindsLine(g.items)}</div>
+      <div class="chips">${g.items.map((d) => `<a class="chip kind-${d.item.kind}" href="#/r/${d.rec.id}/${encodeURIComponent(d.item.id)}" title="${esc(d.node.title)}">${esc(d.item.label)}</a>`).join('')}</div>
+    </div>`).join('') : `<p class="muted">Nothing ticked ${isToday ? 'yet today' : 'on this day'}. Items you mark done in the reader or checklist show up here by themselves.</p>`;
+
+  const subjOptions = [...new Set([...[...state.subjects.values()].map((s) => s.title), ...LEVEL2_SUBJECTS])];
+  const presetSubject = presetSid && state.subjects.get(presetSid)?.title;
+
+  app.innerHTML = shell(`
+    <div class="day-head">
+      <a class="icon-btn" href="#/day/${shiftDay(date, -1)}" aria-label="Previous day">‹</a>
+      <div><div class="eyebrow">${isToday ? 'Today' : 'Daily log'}</div><h1>${esc(dayName(date))}</h1></div>
+      <a class="icon-btn" href="#/day/${shiftDay(date, 1)}" aria-label="Next day">›</a>
+      ${isToday ? '' : '<a class="btn small" href="#/today">Go to today</a>'}
+    </div>
+    <div class="tiles">
+      <div class="tile t-read"><b data-t="reading">${fmtMin(t.reading)}</b><span>Reading</span></div>
+      <div class="tile t-video"><b data-t="video">${fmtMin(t.video)}</b><span>Videos</span></div>
+      <div class="tile t-prac"><b data-t="practice">${fmtMin(t.practice)}</b><span>Practice</span></div>
+      <div class="tile"><b data-t="total">${fmtMin(t.total)}</b><span>Total</span></div>
+      <div class="tile"><b>${done.length}</b><span>Items ticked</span></div>
+    </div>
+
+    <section class="card">
+      <h3>Time log</h3>
+      <div class="form-grid">
+        <label>Reading (minutes)<input type="number" min="0" inputmode="numeric" data-f="readingMin" value="${rec.readingMin ?? ''}" placeholder="${timerMin}">
+          <small class="muted">The reader timer counted ${fmtMin(timerMin)}. Leave empty to use that, or type your own.</small></label>
+        <label>Practice / question bank (minutes)<input type="number" min="0" inputmode="numeric" data-f="practiceMin" value="${rec.practiceMin ?? ''}" placeholder="0"></label>
+        <label>Questions attempted<input type="number" min="0" inputmode="numeric" data-f="qAttempted" value="${rec.qAttempted ?? ''}" placeholder="0"></label>
+        <label>Questions correct<input type="number" min="0" inputmode="numeric" data-f="qCorrect" value="${rec.qCorrect ?? ''}" placeholder="0"></label>
+        <label class="span2">Note for the day<textarea rows="2" data-f="note" placeholder="e.g. Finished heteroskedasticity, revise BP test">${esc(rec.note || '')}</textarea></label>
+      </div>
+      <p class="muted small saved-msg" data-saved>Saved automatically.</p>
+    </section>
+
+    <section class="card">
+      <h3>Videos watched</h3>
+      ${vids.length ? `<ul class="vid-list">${vids.map((v) => `<li><div><b>${esc(v.lesson || 'Lesson')}</b><div class="muted small">${esc(v.subject)}${v.topic ? ` › ${esc(v.topic)}` : ''}</div></div><span class="vid-min">${fmtMin(v.minutes)}</span><button class="btn small danger" data-del-vid="${esc(v.id)}" aria-label="Delete">✕</button></li>`).join('')}</ul>` : '<p class="muted small">No videos logged for this day.</p>'}
+      <div class="form-grid vid-form">
+        <label>Subject<select data-v="subject">${subjOptions.map((o) => `<option ${o === (presetSubject || '') ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
+        <label>Module / topic<span data-v-module-wrap></span></label>
+        <label class="span2">Lesson<input type="text" data-v="lesson" list="lesson-list" placeholder="e.g. 03. Real Estate-Return, Risk-1"><datalist id="lesson-list"></datalist></label>
+        <label>Minutes watched<input type="number" min="1" inputmode="numeric" data-v="minutes" placeholder="45"></label>
+        <div class="vid-add"><button class="btn primary" data-add-vid>+ Add video</button></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>What I covered</h3>
+      ${covered}
+    </section>
+  `);
+
+  // auto-save the time log
+  const save = async () => {
+    const cur = (await db.get('days', date)) || { date };
+    app.querySelectorAll('[data-f]').forEach((el) => {
+      const k = el.dataset.f;
+      cur[k] = el.type === 'number' ? (el.value === '' ? null : Math.max(0, +el.value)) : el.value;
+    });
+    await db.put('days', cur);
+    const nt = totalsFrom(cur, vids);
+    for (const k of ['reading', 'video', 'practice', 'total']) app.querySelector(`[data-t="${k}"]`).textContent = fmtMin(nt[k]);
+    const msg = app.querySelector('[data-saved]');
+    msg.textContent = `Saved at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
+  };
+  app.querySelectorAll('[data-f]').forEach((el) => el.addEventListener('change', save));
+
+  // video form: module picker follows the subject
+  const allVids = await db.all('videos');
+  const subjSel = app.querySelector('[data-v="subject"]');
+  const modWrap = app.querySelector('[data-v-module-wrap]');
+  const renderModules = () => {
+    const srec = [...state.subjects.values()].find((x) => x.title === subjSel.value);
+    if (srec) {
+      modWrap.innerHTML = `<select data-v="module">${srec.tree.modules.map((m) => `<option value="${m.id}" ${presetSid === srec.id && presetMid === m.id ? 'selected' : ''}>LM${m.num} ${esc(m.title)}</option>`).join('')}</select>`;
+    } else {
+      modWrap.innerHTML = '<input type="text" data-v="module" placeholder="e.g. 31. Overview of Types of Real Estate Investment">';
+    }
+    const dl = app.querySelector('#lesson-list');
+    const lessons = [...new Set(allVids.filter((v) => v.subject === subjSel.value).map((v) => v.lesson).filter(Boolean))];
+    dl.innerHTML = lessons.map((l) => `<option value="${esc(l)}">`).join('');
+  };
+  subjSel.addEventListener('change', renderModules);
+  renderModules();
+
+  app.querySelector('[data-add-vid]').addEventListener('click', async () => {
+    const minutes = +app.querySelector('[data-v="minutes"]').value;
+    if (!minutes || minutes < 1) { app.querySelector('[data-v="minutes"]').focus(); return; }
+    const modEl = app.querySelector('[data-v="module"]');
+    const srec = [...state.subjects.values()].find((x) => x.title === subjSel.value);
+    const mod = srec && srec.tree.modules.find((m) => m.id === modEl.value);
+    await db.put('videos', {
+      id: `v${Date.now()}${Math.random().toString(36).slice(2, 6)}`, date, createdAt: new Date().toISOString(),
+      subject: subjSel.value, moduleId: mod ? mod.id : null, topic: mod ? `LM${mod.num} ${mod.title}` : modEl.value.trim(),
+      lesson: app.querySelector('[data-v="lesson"]').value.trim(), minutes,
+    });
+    route();
+  });
+  app.querySelectorAll('[data-del-vid]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Delete this video entry?')) return;
+    await db.del('videos', b.dataset.delVid); route();
+  }));
+}
+
+// ---------- calendar ----------
+async function viewCalendar(ym) {
+  const [y, mo] = ym.split('-').map(Number);
+  const first = new Date(y, mo - 1, 1, 12);
+  const daysIn = new Date(y, mo, 0).getDate();
+  const startDow = (first.getDay() + 6) % 7; // Monday first
+  const allDays = new Map((await db.all('days')).map((d) => [d.date, d]));
+  const vidsByDate = new Map();
+  for (const v of await db.all('videos')) { if (!vidsByDate.has(v.date)) vidsByDate.set(v.date, []); vidsByDate.get(v.date).push(v); }
+  const ticks = new Map();
+  for (const at of state.progress.values()) { const d = localDay(at); ticks.set(d, (ticks.get(d) || 0) + 1); }
+  const tot = (d) => totalsFrom(allDays.get(d), vidsByDate.get(d) || []);
+  const active = (d) => tot(d).total > 0 || (ticks.get(d) || 0) > 0;
+
+  const month = { reading: 0, video: 0, practice: 0, total: 0, ticks: 0, days: 0, q: 0, qc: 0 };
+  let best = 1;
+  const cells = [];
+  for (let i = 0; i < startDow; i++) cells.push('<div class="cal-cell empty"></div>');
+  for (let day = 1; day <= daysIn; day++) {
+    const d = `${ym}-${String(day).padStart(2, '0')}`;
+    const t = tot(d), n = ticks.get(d) || 0, rec = allDays.get(d);
+    for (const k of ['reading', 'video', 'practice', 'total']) month[k] += t[k];
+    month.ticks += n; month.q += +(rec?.qAttempted || 0); month.qc += +(rec?.qCorrect || 0);
+    if (t.total > 0 || n > 0) month.days++;
+    best = Math.max(best, t.total);
+    cells.push({ d, day, t, n, rec });
+  }
+  const level = (m) => (m <= 0 ? 0 : m < 60 ? 1 : m < 120 ? 2 : m < 240 ? 3 : 4);
+  const cellHtml = cells.map((c) => typeof c === 'string' ? c : `
+    <a class="cal-cell lv${level(c.t.total)} ${c.d === today() ? 'is-today' : ''}" href="#/day/${c.d}">
+      <span class="cal-day">${c.day}</span>
+      ${c.t.total ? `<span class="cal-total">${fmtMin(c.t.total)}</span>` : ''}
+      ${c.t.total ? `<span class="cal-bar">${['reading', 'video', 'practice'].map((k) => c.t[k] ? `<i class="b-${k}" style="flex:${c.t[k]}"></i>` : '').join('')}</span>` : ''}
+      ${c.n ? `<span class="cal-ticks">${c.n} ✓</span>` : ''}
+      ${c.rec?.note ? '<span class="cal-note" title="Has a note">✎</span>' : ''}
+    </a>`).join('');
+
+  // streak: consecutive active days ending today (or yesterday if nothing yet today)
+  let streak = 0, d = today();
+  if (!active(d)) d = shiftDay(d, -1);
+  while (active(d)) { streak++; d = shiftDay(d, -1); }
+
+  const prev = new Date(y, mo - 2, 1), next = new Date(y, mo, 1);
+  const ymOf = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`;
+  const monthName = first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+
+  // time per subject this month (reader timer by subject + videos)
+  const perSubject = new Map();
+  for (const c of cells) {
+    if (typeof c === 'string') continue;
+    for (const [sid, sec] of Object.entries(c.rec?.readingBySubject || {})) {
+      const name = state.subjects.get(sid)?.title || sid;
+      perSubject.set(name, (perSubject.get(name) || 0) + sec / 60);
+    }
+    for (const v of vidsByDate.get(c.d) || []) perSubject.set(v.subject, (perSubject.get(v.subject) || 0) + (+v.minutes || 0));
+  }
+  const subjRows = [...perSubject.entries()].sort((a, b) => b[1] - a[1]);
+  const maxSubj = Math.max(1, ...subjRows.map((r) => r[1]));
+
+  app.innerHTML = shell(`
+    <div class="day-head">
+      <a class="icon-btn" href="#/calendar/${ymOf(prev)}" aria-label="Previous month">‹</a>
+      <div><div class="eyebrow">Calendar</div><h1>${esc(monthName)}</h1></div>
+      <a class="icon-btn" href="#/calendar/${ymOf(next)}" aria-label="Next month">›</a>
+      ${ym === today().slice(0, 7) ? '' : '<a class="btn small" href="#/calendar">This month</a>'}
+    </div>
+    <div class="tiles">
+      <div class="tile"><b>${fmtMin(month.total)}</b><span>Total this month</span></div>
+      <div class="tile t-read"><b>${fmtMin(month.reading)}</b><span>Reading</span></div>
+      <div class="tile t-video"><b>${fmtMin(month.video)}</b><span>Videos</span></div>
+      <div class="tile t-prac"><b>${fmtMin(month.practice)}</b><span>Practice</span></div>
+      <div class="tile"><b>${month.ticks}</b><span>Items ticked</span></div>
+      <div class="tile"><b>${month.days}</b><span>Days studied</span></div>
+      <div class="tile"><b>${streak}</b><span>Day streak</span></div>
+      ${month.q ? `<div class="tile"><b>${Math.round(100 * month.qc / month.q)}%</b><span>Questions correct (${month.qc}/${month.q})</span></div>` : ''}
+    </div>
+    <div class="card cal">
+      <div class="cal-grid cal-dow">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((x) => `<div>${x}</div>`).join('')}</div>
+      <div class="cal-grid">${cellHtml}</div>
+      <div class="legend small muted"><span><i class="b-reading"></i>Reading</span><span><i class="b-video"></i>Videos</span><span><i class="b-practice"></i>Practice</span><span>Darker day = more study time. Tap a day to see or edit it.</span></div>
+    </div>
+    ${subjRows.length ? `<section class="card"><h3>Time by subject this month</h3>${subjRows.map(([n, m]) => `<div class="subj-row"><span>${esc(n)}</span><div class="bar"><span style="width:${100 * m / maxSubj}%"></span></div><b>${fmtMin(m)}</b></div>`).join('')}</section>` : ''}
+  `);
 }
 
 // ---------- start ----------

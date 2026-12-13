@@ -16,10 +16,12 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Library, module checklist, progress bars | Done |
 | Reader (cut-outs of the real page), highlighter, Space = done & next, solutions for practice questions | Done |
 | My Highlights page per module | Done |
-| Reading timer (counts minutes while the reader is open) | Done; the data is saved, but not shown on a calendar yet |
-| Backup / restore file | Done |
-| Calendar, daily log (reading / video / practice), video log | Next |
-| "Open my OneNote notes" link per module | Next |
+| Reading timer (counts minutes while the reader is open, per subject) | Done |
+| Backup / restore file (includes videos and daily logs) | Done |
+| Today page: reading / practice minutes, questions attempted and correct, daily note, what you covered | Done |
+| Video log (Ashwin Bajaj lessons: subject, module or topic, lesson, minutes) | Done |
+| Calendar: month view, totals, streak, questions %, time by subject | Done |
+| "Open my notes" link to your OneNote page, per module | Done |
 | Notion export | Next |
 | Edit mode (merge / split a paragraph) | Next |
 
@@ -45,6 +47,9 @@ The app has to be served over HTTPS once so Safari can install it. After that it
   - **H** or ✎ turns on the highlighter. Drag along lines to highlight; tap a highlight to remove it. An Apple Pencil drag always highlights.
   - **Esc** goes back to the list.
 - **My highlights** (on each module page) collects all your highlighted lines. Use it when writing notes in OneNote.
+- **Today:** reading minutes fill in from the reader timer (type your own to override). Add practice minutes, questions attempted and correct, and a note. Log each video with its subject, module, lesson and minutes. Everything saves as you type.
+- **Calendar:** each day shows its total time and a reading / video / practice bar. Tap a day to see or edit it.
+- **OneNote:** on a module page tap *Link my OneNote page*. In OneNote use **⋯ → Copy Link to Page** and paste it. After that, *Open my notes* jumps to that page.
 - **Settings → Save backup file** about once a week. Keep the file in iCloud Drive. *Restore* brings everything back on a new iPad.
 
 ## For whoever maintains this

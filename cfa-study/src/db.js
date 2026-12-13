@@ -2,13 +2,14 @@
 // Nothing is sent anywhere.
 
 const DB_NAME = 'cfa-study';
-const VERSION = 1;
+const VERSION = 2;
 const STORES = {
   books: 'id',       // { id, title, pdf: ArrayBuffer, importedAt }
   subjects: 'id',    // { id, bookId, title, tree }
   progress: 'key',   // { key: subjectId/itemId, subjectId, itemId, doneAt }
   highlights: 'key', // { key: subjectId/itemId, marks: [{ page, y0, y1, x0, x1, color }] }
-  days: 'date',      // { date: YYYY-MM-DD, readingSec, ... }
+  days: 'date',      // { date: YYYY-MM-DD, readingSec, readingBySubject, readingMin, practiceMin, qAttempted, qCorrect, note }
+  videos: 'id',      // { id, date, subject, moduleId, topic, lesson, minutes }
   meta: 'key',       // { key, value }
 };
 
@@ -23,6 +24,7 @@ function open() {
         if (!db.objectStoreNames.contains(name)) {
           const st = db.createObjectStore(name, { keyPath });
           if (name === 'progress') st.createIndex('subjectId', 'subjectId');
+          if (name === 'videos') st.createIndex('date', 'date');
         }
       }
     };
