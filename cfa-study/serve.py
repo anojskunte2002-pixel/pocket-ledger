@@ -1,6 +1,6 @@
 # Runs The Study Journal on this iPad, with no internet: in a-Shell type   python3 serve.py
 # then open http://localhost:8000 in Safari. Always use port 8000: your data belongs to that address.
-import http.server, os, socketserver, sys
+import http.server, os, sys
 
 PORT = 8000
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -15,9 +15,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-socketserver.TCPServer.allow_reuse_address = True
+class Server(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    def handle_error(self, request, client_address):
+        # A page closed while a file was being sent ("Broken pipe"): harmless, so stay quiet.
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
 try:
-    with socketserver.TCPServer(('127.0.0.1', PORT), Handler) as httpd:
+    with Server(('127.0.0.1', PORT), Handler) as httpd:
         print(f'Study Journal is running.  Open  http://localhost:{PORT}  in Safari.', flush=True)
         print('Leave this open the first time. Stop it with Ctrl+C (or just close a-Shell).')
         httpd.serve_forever()
