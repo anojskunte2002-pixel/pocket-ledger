@@ -25,7 +25,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13d (a-Shell import, finds books without .cnote)';
+const APP_VERSION = '2026-12-13e';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {

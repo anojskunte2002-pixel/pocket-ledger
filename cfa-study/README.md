@@ -67,7 +67,8 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Progress:** pick your exam date and revision weeks. It shows days left, whether your last-7-day pace finishes reading in time, a progress-vs-plan chart, hours per week, all 10 subjects, when you study best, accuracy and reading speed. Tap or hover any chart for details.
 - **Settings → Export (CSV):** four spreadsheet files (Numbers, Excel or Notion).
 - **Importing on the iPad:** the iPad's file picker often refuses files from iCloud or other apps. Instead, move the `.pdf` / `.cnote` files into *On My iPad › a-Shell* (or a folder inside it, e.g. `a-Shell/books`). While `serve.py` is running, the app lists them with an **Import** button. `serve.py` only hands out `.pdf` and `.cnote` files from there.
-- **Updating in a-Shell:** save the new `study-journal-ipad.zip` into a-Shell's folder (choose *Replace*), run `python3 study-journal/serve.py`, then open the app once.
+- **Updating in a-Shell:** save the new `study-journal-ipad.zip` into a-Shell's folder (choose *Replace*) and run `python3 ~/Documents/study-journal/serve.py` from anywhere. It installs the newest zip, restarts itself on the new code, and prints the books it found. If an old copy ever refuses to update, this one line always installs the newest zip and starts it:
+  `python3 -c "import os,glob,zipfile;os.chdir(os.path.expanduser('~/Documents'));z=max(glob.glob('study-journal*.zip'),key=os.path.getmtime);print('Installing',z);zipfile.ZipFile(z).extractall();__file__=os.path.abspath('study-journal/serve.py');exec(open(__file__).read())"`
 - **Settings → Save backup file** about once a week. Keep the file in iCloud Drive. *Restore* brings everything back on a new iPad.
 
 ## For whoever maintains this

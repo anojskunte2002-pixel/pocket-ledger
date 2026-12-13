@@ -136,8 +136,13 @@ class Server(http.server.ThreadingHTTPServer):
 
 try:
     with Server(('127.0.0.1', PORT), Handler) as httpd:
-        print(f'Study Journal is running.  Open  http://localhost:{PORT}  in Safari.', flush=True)
-        print('Leave this open the first time. Stop it with Ctrl+C (or just close a-Shell).')
+        print(f'Study Journal is running.  Open the Study Journal app now.', flush=True)
+        try:
+            found = book_files()
+            print(f'Books found in a-Shell\'s folder: {len(found)}' + ''.join(f'\n  - {b["name"]}' for b in found), flush=True)
+        except Exception as e:
+            print('Could not look for books:', e, flush=True)
+        print('Keep a-Shell open (or side by side with the app) while you import.', flush=True)
         httpd.serve_forever()
 except OSError:
     print(f'Port {PORT} is busy: the journal is probably already running. Open http://localhost:{PORT} in Safari.', flush=True)
