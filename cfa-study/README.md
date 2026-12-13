@@ -32,6 +32,7 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | OneNote links per subject, module and part; "My notes" button in the reader | Done |
 | Import all new books in one go; subjects listed in curriculum order | Done |
 | a-Shell starts the server by itself when opened (via `~/Documents/.profile`) | Done |
+| Pen (4 colours), eraser, undo, and a lined writing space under each item | Done |
 
 ## Use it on the iPad
 
@@ -60,9 +61,12 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **In the reader:**
   - **Space** or *Mark done & next* ticks the item and moves to the next unticked one.
   - **← / →** move around.
-  - **H** or ✎ turns on the highlighter. Drag along lines to highlight; tap a highlight to remove it. An Apple Pencil drag always highlights.
+  - The tool bar under the title: **👆 Read · 🖍️ Highlight · ✏️ Pen · 🧽 Eraser · ↶ Undo · ✍️ Writing space**.
+    - **Highlight** (or **H**): drag along lines. **Pen** (or **P**): write or underline on the page, in black, blue, red or green. **Eraser** (or **E**): rub over pen marks or highlights to remove them. **Undo** (or ⌘Z) brings back the last change.
+    - **Writing space**: lined paper under the item, saved with that item. *+ More space* adds room (it also grows as you write near the bottom); *Clear writing* empties it.
+    - With **Read** selected, an Apple Pencil still highlights on the page and writes in the writing space. Once the Pencil has been used, your palm and fingers only scroll.
   - **Esc** goes back to the list.
-- **My highlights** (on each module page) collects all your highlighted lines. Use it when writing notes in OneNote.
+- **My highlights & writing** (on each module page) collects all your highlighted lines and pen notes. Use it when writing notes in OneNote.
 - **Today:** reading minutes fill in from the reader timer (type your own to override). Add practice minutes, questions attempted and correct, and a note. Log each video with its subject, module, lesson and minutes. Everything saves as you type.
 - **Calendar:** each day shows its total time and a reading / video / practice bar. Tap a day to see or edit it.
 - **OneNote:** on a module page tap *Link my OneNote page*. In OneNote use **⋯ → Copy Link to Page** and paste it. After that, *Open my notes* jumps to that page.
@@ -84,7 +88,9 @@ There is no build step: it is plain HTML, CSS and JavaScript modules.
 
 ```
 index.html, styles.css, sw.js, manifest.webmanifest
-src/app.js        screens, reader, highlighter, timer, backup
+src/app.js        screens, reader, timer, backup
+src/ink.js        highlighter, pen, eraser, undo, writing space
+src/search.js     text search across all books
 src/importer.js   PDF → tree. Runs in the browser and in Node
 src/pdf.js        opens PDFs / .cnote zips, renders page cut-outs
 src/db.js         IndexedDB storage

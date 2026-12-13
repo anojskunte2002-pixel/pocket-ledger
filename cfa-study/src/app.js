@@ -6,6 +6,7 @@ import { applyOp, applyOps, recount } from './edit.js';
 import { exportForNotion } from './export.js';
 import { buildProgress, bindProgress } from './progress.js';
 import { search as runSearch, snippet, hasText } from './search.js';
+import { HL_COLORS, PEN_COLORS, attachInk, mountPad, undo as inkUndo, canUndo, hasInk } from './ink.js';
 
 // ---------- state ----------
 const state = {
@@ -13,20 +14,25 @@ const state = {
   progress: new Map(),  // "subjectId/itemId" → doneAt ISO
   docs: new Map(),      // bookId → pdf.js document
   highlightColor: 'yellow',
-  highlighter: false,
+  tool: 'none',          // reader pen tools: none | highlight | pen | eraser
+  penColor: 'ink',
+  sawPencil: false,      // once Apple Pencil is used, fingers only scroll (palm rejection)
   editMode: false,       // module page: show Join buttons; reader: show Split
   splitItem: null,       // reader: the item being split
 };
 const app = document.getElementById('app');
 const KIND_NAMES = { para: 'Para', example: 'Example', check: 'Check', exhibit: 'Exhibit', question: 'Question', case: 'Case', summary: 'Summary' };
-const COLORS = { yellow: 'rgba(255, 214, 64, 0.42)', green: 'rgba(120, 200, 110, 0.38)', pink: 'rgba(240, 120, 160, 0.34)' };
+const COLORS = HL_COLORS;
+// Saves a paragraph's highlights, pen strokes and writing space.
+const inkEnv = { state, onChange: null, onPencil: () => document.body.classList.remove('finger-draw'),
+  save: (r) => db.put('highlights', { key: r.key, marks: r.marks || [], ink: r.ink || [], pad: r.pad || null }) };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13g (a-Shell starts by itself)';
+const APP_VERSION = '2026-12-13h (pen, eraser, writing space)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -133,7 +139,9 @@ const routes = [
   [/^#\/calendar\/(\d{4}-\d{2})$/, viewCalendar],
 ];
 let leaveView = null;
+let routeSeq = 0; // a newer route() makes older, still-loading views stop before they attach anything
 async function route() {
+  routeSeq++;
   if (leaveView) { leaveView(); leaveView = null; }
   const h = decodeURIComponent(location.hash || '#/');
   for (const [rx, fn] of routes) {
@@ -319,8 +327,7 @@ async function runImport(src) {
     await askPersistence();
     await loadAll();
     overlay.remove();
-    location.hash = `#/s/${ids[0]}`;
-    if (location.hash === `#/s/${ids[0]}`) route();
+    if (location.hash === `#/s/${ids[0]}`) route(); else location.hash = `#/s/${ids[0]}`;
   } catch (e) {
     console.error(e);
     const detail = e.friendly ? '' : `<p class="muted small">Details for Claude: ${esc(e.name || 'Error')} · step: ${esc(overlay.querySelector('[data-msg]')?.textContent || '')} · ${esc(String(file.size))} bytes · ${esc(file.type || 'no type')}</p>`;
@@ -467,7 +474,7 @@ async function viewModule(sid, mid) {
   const items = itemsOfModule(m);
   const d = countDone(sid, items);
   const firstOpen = items.find((it) => !isDone(sid, it.id)) || items[0];
-  const hl = (await db.all('highlights')).filter((h) => h.key.startsWith(`${sid}/${mid}.`) && h.marks.length).length;
+  const hl = (await db.all('highlights')).filter((h) => h.key.startsWith(`${sid}/${mid}.`) && hasInk(h)).length;
   const links = await noteLinks(sid, mid);
   const noteUrl = links.module || links.subject;
   const secLinks = new Map();
@@ -481,7 +488,7 @@ async function viewModule(sid, mid) {
       <p class="muted">${countsLine(m.counts)} · ${d} of ${items.length} done</p></div>
       <div class="module-actions">
         ${firstOpen ? `<a class="btn primary" href="#/r/${sid}/${encodeURIComponent(firstOpen.id)}">${d ? 'Continue' : 'Start reading'} →</a>` : ''}
-        <a class="btn" href="#/h/${sid}/${mid}">My highlights${hl ? ` (${hl})` : ''}</a>
+        <a class="btn" href="#/h/${sid}/${mid}">My highlights &amp; writing${hl ? ` (${hl})` : ''}</a>
         ${noteUrl ? `${noteAnchor(noteUrl, links.module ? '📓 Open my notes ↗' : '📓 Subject notes ↗')}<button class="btn small" data-onenote title="Change OneNote link">✎</button>`
           : `<button class="btn" data-onenote>📓 Link my OneNote page</button>`}
         <a class="btn" href="#/today/${sid}/${mid}">+ Log video</a>
@@ -532,6 +539,7 @@ function nextUnread(rec, fromId, includeSelf = false) {
 
 // ---------- reader ----------
 async function viewReader(sid, itemId) {
+  const seq = routeSeq;
   const rec = state.subjects.get(sid);
   if (!rec || !rec.index.has(itemId)) { location.hash = sid ? `#/s/${sid}` : '#/'; return; }
   const pos = rec.index.get(itemId);
@@ -545,9 +553,10 @@ async function viewReader(sid, itemId) {
   const done = isDone(sid, it.id);
   const splitting = state.editMode && state.splitItem === it.id;
   const note = closestNote(await noteLinks(sid, f.module.id, f.section.id));
+  if (seq !== routeSeq) return;
   document.body.classList.add('reading');
   app.innerHTML = `
-    <header class="reader-top">
+    <div class="reader-head"><header class="reader-top">
       <a class="icon-btn" href="#/s/${sid}/${f.module.id}" aria-label="Back to module">←</a>
       <div class="reader-where">
         <div class="small muted">LM${f.module.num} › ${esc(f.section.title)}${f.node !== f.section ? ` › ${esc(f.node.title)}` : ''}</div>
@@ -556,13 +565,18 @@ async function viewReader(sid, itemId) {
       ${state.editMode && it.lineBoxes.length > 1 ? `<button class="btn small ${splitting ? 'primary' : ''}" data-split-toggle title="Split this item in two">✂ Split</button>` : ''}
       <div class="notes-tools">${note ? `${noteAnchor(note.url, '📓<span class="btn-text"> My notes</span>', 'btn small notes-btn')}<button class="icon-btn small-icon" data-notes-edit title="Change which OneNote page opens here" aria-label="Change notes link">✎</button>`
         : `<button class="btn small" data-notes-edit title="Link your OneNote notes">📓<span class="btn-text"> Link notes</span></button>`}</div>
-      <div class="hl-tools" role="group" aria-label="Highlighter">
-        <button class="icon-btn ${state.highlighter ? 'on' : ''}" data-hl-toggle title="Highlighter (H)" aria-pressed="${state.highlighter}">✎</button>
-        ${Object.keys(COLORS).map((c) => `<button class="swatch sw-${c} ${state.highlightColor === c ? 'on' : ''}" data-color="${c}" aria-label="${c} highlighter"></button>`).join('')}
-      </div>
     </header>
+    <div class="ink-bar" role="toolbar" aria-label="Pen tools">
+      ${[['none', '👆', 'Read', 'Read and scroll (Esc)'], ['highlight', '🖍️', 'Highlight', 'Highlighter (H)'], ['pen', '✏️', 'Pen', 'Pen: write on the page (P)'], ['eraser', '🧽', 'Eraser', 'Eraser (E)']]
+        .map(([t, ic, lb, tip]) => `<button class="tool ${state.tool === t ? 'on' : ''}" data-tool="${t}" title="${tip}" aria-pressed="${state.tool === t}">${ic}<span class="tool-text"> ${lb}</span></button>`).join('')}
+      <span class="ink-colors" data-colors></span>
+      <span class="ink-gap"></span>
+      <button class="tool" data-undo title="Undo (⌘Z)" disabled>↶<span class="tool-text"> Undo</span></button>
+      <button class="tool" data-pad-toggle title="A lined space under this paragraph for your own writing">✍️<span class="tool-text"> Writing space</span></button>
+    </div></div>
     <main class="reader-body">${splitting ? '<p class="split-hint">Tap the line where the <b>new</b> item should start.</p>' : ''}<div class="page-crops" data-crops><div class="loading">Opening page ${it.page + 1}…</div></div>
       ${it.solution ? `<div class="solution-wrap"><button class="btn" data-solution>Show solution</button><div class="page-crops" data-sol hidden></div></div>` : ''}
+      <section class="pad-box" data-pad-box hidden></section>
     </main>
     <footer class="reader-bar">
       <button class="btn" data-go="${prev ? esc(prev.id) : ''}" ${prev ? '' : 'disabled'}>◀ Prev</button>
@@ -572,7 +586,41 @@ async function viewReader(sid, itemId) {
 
   const doc = await getDoc(rec.bookId);
   const marksRec = (await db.get('highlights', pkey(sid, it.id))) || { key: pkey(sid, it.id), marks: [] };
+  if (seq !== routeSeq) return; // another page was opened meanwhile
   const crops = app.querySelector('[data-crops]');
+  // ----- pen tools -----
+  const undoBtn = app.querySelector('[data-undo]');
+  inkEnv.onChange = () => { undoBtn.disabled = !canUndo(marksRec); };
+  const setTool = (t) => {
+    state.tool = t;
+    app.querySelectorAll('[data-tool]').forEach((b) => { b.classList.toggle('on', b.dataset.tool === t); b.setAttribute('aria-pressed', b.dataset.tool === t); });
+    document.body.classList.toggle('tool-on', t !== 'none');
+    document.body.classList.toggle('finger-draw', t !== 'none' && !state.sawPencil);
+    document.body.dataset.tool = t;
+    const cols = t === 'highlight' ? Object.keys(HL_COLORS).map((c) => `<button class="swatch sw-${c} ${state.highlightColor === c ? 'on' : ''}" data-color="${c}" aria-label="${c} highlighter"></button>`)
+      : t === 'pen' ? Object.keys(PEN_COLORS).map((c) => `<button class="swatch pen-${c} ${state.penColor === c ? 'on' : ''}" data-pen="${c}" aria-label="${c} pen"></button>`) : [];
+    app.querySelector('[data-colors]').innerHTML = cols.join('');
+  };
+  setTool(state.tool);
+  app.querySelector('.ink-bar').addEventListener('click', async (e) => {
+    const t = e.target.closest('button[data-tool]');
+    if (t) return setTool(t.dataset.tool === state.tool && t.dataset.tool !== 'none' ? 'none' : t.dataset.tool);
+    const c = e.target.closest('[data-color]');
+    if (c) { state.highlightColor = c.dataset.color; return setTool('highlight'); }
+    const pc = e.target.closest('[data-pen]');
+    if (pc) { state.penColor = pc.dataset.pen; return setTool('pen'); }
+    if (e.target.closest('[data-undo]')) { await inkUndo(marksRec, inkEnv); inkEnv.onChange(); return; }
+    if (e.target.closest('[data-pad-toggle]')) togglePad();
+  });
+  const padBox = app.querySelector('[data-pad-box]');
+  let unmountPad = null;
+  const togglePad = (show = padBox.hidden) => {
+    padBox.hidden = !show;
+    app.querySelector('[data-pad-toggle]').classList.toggle('on', show);
+    if (show && !unmountPad) unmountPad = mountPad(padBox, marksRec, inkEnv);
+    if (show) padBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+  if (marksRec.pad?.strokes?.length) { padBox.hidden = false; app.querySelector('[data-pad-toggle]').classList.add('on'); unmountPad = mountPad(padBox, marksRec, inkEnv); }
   await drawCrops(crops, doc, rec.bookId, it.regions, it, marksRec, rec.tree.columns);
 
   const go = (id) => { if (id) location.hash = `#/r/${sid}/${encodeURIComponent(id)}`; };
@@ -601,18 +649,6 @@ async function viewReader(sid, itemId) {
   };
   app.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
   app.querySelector('[data-done]').addEventListener('click', markAndNext);
-  app.querySelector('[data-hl-toggle]').addEventListener('click', (e) => {
-    state.highlighter = !state.highlighter;
-    e.currentTarget.classList.toggle('on', state.highlighter);
-    e.currentTarget.setAttribute('aria-pressed', state.highlighter);
-    document.body.classList.toggle('hl-mode', state.highlighter);
-  });
-  document.body.classList.toggle('hl-mode', state.highlighter);
-  app.querySelectorAll('[data-color]').forEach((b) => b.addEventListener('click', () => {
-    state.highlightColor = b.dataset.color;
-    app.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('on', x === b));
-    if (!state.highlighter) app.querySelector('[data-hl-toggle]').click();
-  }));
   const solBtn = app.querySelector('[data-solution]');
   if (solBtn) solBtn.addEventListener('click', async () => {
     const box = app.querySelector('[data-sol]');
@@ -626,12 +662,15 @@ async function viewReader(sid, itemId) {
     if (e.code === 'Space') { e.preventDefault(); markAndNext(); }
     else if (e.key === 'ArrowRight') go(next?.id);
     else if (e.key === 'ArrowLeft') go(prev?.id);
-    else if (e.key === 'h' || e.key === 'H') app.querySelector('[data-hl-toggle]').click();
+    else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); app.querySelector('[data-undo]').click(); }
+    else if (e.key === 'h' || e.key === 'H') setTool(state.tool === 'highlight' ? 'none' : 'highlight');
+    else if (e.key === 'p' || e.key === 'P') setTool(state.tool === 'pen' ? 'none' : 'pen');
+    else if (e.key === 'e' || e.key === 'E') setTool(state.tool === 'eraser' ? 'none' : 'eraser');
     else if (e.key === 'Escape') location.hash = `#/s/${sid}/${f.module.id}`;
   };
   document.addEventListener('keydown', onKey);
   const stopTimer = startReadingTimer(sid);
-  leaveView = () => { document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'hl-mode', 'splitting'); stopTimer(); };
+  leaveView = () => { document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'tool-on', 'finger-draw', 'splitting'); delete document.body.dataset.tool; unmountPad?.(); inkEnv.onChange = null; stopTimer(); };
 }
 
 // ---------- edit mode (join / split) ----------
@@ -640,14 +679,23 @@ async function saveSubject(rec) {
   await db.put('subjects', subjectRecord(rec));
   state.subjects.set(rec.id, indexSubject(rec));
 }
-async function moveMarks(sid, fromId, toId, test = () => true) {
+async function moveMarks(sid, fromId, toId, test = () => true, movePad = false) {
   const from = await db.get('highlights', pkey(sid, fromId));
-  if (!from?.marks?.length) return;
-  const moving = from.marks.filter(test);
-  if (!moving.length) return;
+  if (!hasInk(from)) return;
+  const moving = (from.marks || []).filter(test);
+  const movingInk = (from.ink || []).filter((s) => test({ page: s.page, y0: s.pts[0][1] }));
+  const padStrokes = movePad ? from.pad?.strokes || [] : [];
+  if (!moving.length && !movingInk.length && !padStrokes.length) return;
   const to = (await db.get('highlights', pkey(sid, toId))) || { key: pkey(sid, toId), marks: [] };
-  to.marks.push(...moving);
-  from.marks = from.marks.filter((m) => !moving.includes(m));
+  to.marks = [...(to.marks || []), ...moving];
+  to.ink = [...(to.ink || []), ...movingInk];
+  if (padStrokes.length) { // writing from a joined item goes below the writing already there
+    const off = to.pad?.strokes?.length ? to.pad.h : 0;
+    to.pad = { h: off + from.pad.h, strokes: [...(to.pad?.strokes || []), ...padStrokes.map((st) => ({ ...st, pts: st.pts.map(([x, y]) => [x, y + off]) }))] };
+    from.pad = null;
+  }
+  from.marks = (from.marks || []).filter((m) => !moving.includes(m));
+  from.ink = (from.ink || []).filter((st) => !movingInk.includes(st));
   await db.put('highlights', to); await db.put('highlights', from);
 }
 async function doEdit(sid, op) {
@@ -657,7 +705,7 @@ async function doEdit(sid, op) {
   if (!res) { alert("That edit couldn't be made here."); return false; }
   recount(rec.tree);
   if (op.type === 'merge') {
-    await moveMarks(sid, res.removed, res.kept);
+    await moveMarks(sid, res.removed, res.kept, () => true, true);
     if (isDone(sid, res.removed)) await setDone(sid, res.removed, false);
   } else {
     const { page, y } = res.splitAt;
@@ -675,7 +723,7 @@ async function undoEdit(sid) {
   const last = ops.pop();
   if (!last || !rec.origTree) return;
   if (last.type === 'split') {
-    await moveMarks(sid, last.newId, last.id);
+    await moveMarks(sid, last.newId, last.id, () => true, true);
     if (isDone(sid, last.newId)) await setDone(sid, last.newId, false);
   }
   rec.tree = structuredClone(rec.origTree);
@@ -727,81 +775,12 @@ async function drawCrops(container, doc, bookId, regions, item, marksRec, column
     c.getContext('2d').drawImage(pageCanvas, x0 * scale, reg.y0 * scale, w, h, 0, 0, w, h);
     const overlay = document.createElement('canvas');
     overlay.width = w; overlay.height = h; overlay.className = 'hl-layer';
-    wrap.append(c, overlay);
+    const inkLayer = document.createElement('canvas');
+    inkLayer.width = w; inkLayer.height = h; inkLayer.className = 'ink-layer';
+    wrap.append(c, overlay, inkLayer);
     container.appendChild(wrap);
-    if (item && marksRec) attachHighlighter(wrap, overlay, { reg, x0, scale, cssScale, boxes, marksRec });
+    if (item && marksRec) attachInk(wrap, overlay, inkLayer, { reg, x0, scale, cssScale, boxes, rec: marksRec }, inkEnv);
   }
-}
-
-function attachHighlighter(wrap, overlay, ctx) {
-  const { reg, x0, scale, cssScale, boxes, marksRec } = ctx;
-  const g = overlay.getContext('2d');
-  const paint = (preview) => {
-    g.clearRect(0, 0, overlay.width, overlay.height);
-    for (const m of [...marksRec.marks.filter((m) => m.page === reg.page), ...(preview || [])]) {
-      g.fillStyle = COLORS[m.color] || COLORS.yellow;
-      g.fillRect((m.x0 - x0) * scale, (m.y0 - reg.y0) * scale, (m.x1 - m.x0) * scale, (m.y1 - m.y0) * scale);
-    }
-  };
-  paint();
-  const toPage = (e) => {
-    const r = wrap.getBoundingClientRect();
-    return { x: x0 + (e.clientX - r.left) / cssScale, y: reg.y0 + (e.clientY - r.top) / cssScale, page: reg.page };
-  };
-  wrap._toPage = toPage;
-  const lineAt = (y) => {
-    let best = -1, bestD = 1e9;
-    boxes.forEach((b, i) => { const d = y < b[1] ? b[1] - y : y > b[2] ? y - b[2] : 0; if (d < bestD) { bestD = d; best = i; } });
-    return bestD < 10 ? best : -1;
-  };
-  const marksBetween = (a, b) => {
-    let [s, e] = a.line <= b.line ? [a, b] : [b, a];
-    if (s.line === e.line && s.x > e.x) [s, e] = [e, s];
-    const out = [];
-    for (let i = s.line; i <= e.line; i++) {
-      const bx = boxes[i];
-      const left = i === s.line ? Math.max(bx[3], s.x) : bx[3];
-      const right = i === e.line ? Math.min(bx[4], e.x) : bx[4];
-      if (right - left > 2) out.push({ page: reg.page, y0: bx[1], y1: bx[2], x0: left, x1: right, color: state.highlightColor });
-    }
-    return out;
-  };
-  let start = null, preview = null;
-  // On iPad, stop Apple Pencil from scrolling the page so a Pencil drag always highlights.
-  const stylus = (e) => [...e.touches].some((t) => t.touchType === 'stylus');
-  wrap.addEventListener('touchstart', (e) => { if (stylus(e)) e.preventDefault(); }, { passive: false });
-  wrap.addEventListener('touchmove', (e) => { if (stylus(e)) e.preventDefault(); }, { passive: false });
-  wrap.addEventListener('pointerdown', (e) => {
-    const active = (state.highlighter || e.pointerType === 'pen') && !document.body.classList.contains('splitting');
-    if (!active) return;
-    const p = toPage(e);
-    const line = lineAt(p.y);
-    if (line < 0) return;
-    e.preventDefault();
-    // Tapping an existing highlight removes it.
-    const hit = marksRec.marks.findIndex((m) => m.page === reg.page && p.y >= m.y0 && p.y <= m.y1 && p.x >= m.x0 && p.x <= m.x1);
-    start = { line, x: p.x, hit, moved: false };
-    wrap.setPointerCapture(e.pointerId);
-  });
-  wrap.addEventListener('pointermove', (e) => {
-    if (!start) return;
-    const p = toPage(e);
-    const line = lineAt(p.y);
-    if (line < 0) return;
-    if (Math.abs(p.x - start.x) > 4 || line !== start.line) start.moved = true;
-    preview = marksBetween(start, { line, x: p.x });
-    paint(preview);
-  });
-  const finish = async () => {
-    if (!start) return;
-    if (!start.moved && start.hit >= 0) marksRec.marks.splice(start.hit, 1);
-    else if (preview && preview.length) marksRec.marks.push(...preview);
-    start = null; preview = null;
-    paint();
-    await db.put('highlights', marksRec);
-  };
-  wrap.addEventListener('pointerup', finish);
-  wrap.addEventListener('pointercancel', () => { start = null; preview = null; paint(); });
 }
 
 // Counts reading time while the reader is open and you're active (pauses after 3 idle minutes).
@@ -836,11 +815,11 @@ async function viewHighlights(sid, mid) {
   const entries = [];
   for (const s of m.sections) for (const node of [s, ...s.subsections]) for (const it of node.items) {
     const h = all.get(pkey(sid, it.id));
-    if (h && h.marks.length) entries.push({ it, node, marks: h.marks });
+    if (hasInk(h)) entries.push({ it, node, rec: h });
   }
-  app.innerHTML = shell(`<h1>My highlights</h1><p class="muted">LM${m.num} ${esc(m.title)} · ${entries.length} item${entries.length === 1 ? '' : 's'} with highlights</p>
-    ${entries.length ? entries.map((e, i) => `<section class="card hl-entry"><div class="small muted">${esc(e.node.title)} · <a href="#/r/${sid}/${encodeURIComponent(e.it.id)}">${esc(e.it.label)}, p.${e.it.page + 1}</a></div><div class="page-crops" data-hl="${i}"></div></section>`).join('')
-    : '<div class="empty card"><p>No highlights in this module yet. In the reader, tap ✎ (or press H) and drag along a line. With Apple Pencil you can just drag.</p></div>'}`,
+  app.innerHTML = shell(`<h1>My highlights &amp; writing</h1><p class="muted">LM${m.num} ${esc(m.title)} · ${entries.length} item${entries.length === 1 ? '' : 's'} with highlights or writing</p>
+    ${entries.length ? entries.map((e, i) => `<section class="card hl-entry"><div class="small muted">${esc(e.node.title)} · <a href="#/r/${sid}/${encodeURIComponent(e.it.id)}">${esc(e.it.label)}, p.${e.it.page + 1}</a>${e.rec.pad?.strokes?.length ? ` · <a href="#/r/${sid}/${encodeURIComponent(e.it.id)}">✍️ has writing</a>` : ''}</div><div class="page-crops" data-hl="${i}"></div></section>`).join('')
+    : '<div class="empty card"><p>Nothing yet in this module. In the reader, pick 🖍️ Highlight or ✏️ Pen (or just use Apple Pencil). ✍️ Writing space gives you room to write under any paragraph.</p></div>'}`,
   { crumbs: [['Library', '#/'], [rec.title, `#/s/${sid}`], [`LM ${m.num}`, `#/s/${sid}/${mid}`], ['Highlights']] });
   if (!entries.length) return;
   const doc = await getDoc(rec.bookId);
@@ -848,12 +827,13 @@ async function viewHighlights(sid, mid) {
     const e = entries[i];
     // One cut-out per highlighted line group, showing just those lines.
     const regs = [];
-    for (const mk of [...e.marks].sort((a, b) => a.page - b.page || a.y0 - b.y0)) {
+    const spans = [...(e.rec.marks || []), ...(e.rec.ink || []).map((s) => ({ page: s.page, y0: Math.min(...s.pts.map((q) => q[1])) - 3, y1: Math.max(...s.pts.map((q) => q[1])) + 3 }))];
+    for (const mk of spans.sort((a, b) => a.page - b.page || a.y0 - b.y0)) {
       const last = regs[regs.length - 1];
       if (last && last.page === mk.page && mk.y0 - last.y1 < 16) last.y1 = Math.max(last.y1, mk.y1 + 2);
       else regs.push({ page: mk.page, y0: mk.y0 - 2, y1: mk.y1 + 2 });
     }
-    await drawCrops(app.querySelector(`[data-hl="${i}"]`), doc, rec.bookId, regs, e.it, { key: pkey(sid, e.it.id), marks: e.marks }, rec.tree.columns);
+    await drawCrops(app.querySelector(`[data-hl="${i}"]`), doc, rec.bookId, regs, e.it, e.rec, rec.tree.columns);
   }
 }
 
