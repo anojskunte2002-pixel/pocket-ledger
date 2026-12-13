@@ -28,6 +28,9 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Edit mode (join / split items; kept after re-import; undo) | Done |
 | One-step updates in a-Shell (`serve.py` installs a newer zip by itself) | Done |
 | Import from a-Shell's folder (no iPad file picker) | Done |
+| Search across all books (exact words, phrases in quotes, word endings) | Done |
+| OneNote links per subject, module and part; "My notes" button in the reader | Done |
+| Import all new books in one go; subjects listed in curriculum order | Done |
 
 ## Use it on the iPad
 
@@ -67,6 +70,8 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Progress:** pick your exam date and revision weeks. It shows days left, whether your last-7-day pace finishes reading in time, a progress-vs-plan chart, hours per week, all 10 subjects, when you study best, accuracy and reading speed. Tap or hover any chart for details.
 - **Settings → Export (CSV):** four spreadsheet files (Numbers, Excel or Notion).
 - **Importing on the iPad:** the iPad's file picker often refuses files from iCloud or other apps. Instead, move the `.pdf` / `.cnote` files into *On My iPad › a-Shell* (or a folder inside it, e.g. `a-Shell/books`). While `serve.py` is running, the app lists them with an **Import** button. `serve.py` only hands out `.pdf` and `.cnote` files from there.
+- **Search:** tap ⌕ Search (or press `/`). Every word must appear; use quotes for a phrase. Tap a result to open that paragraph.
+- **OneNote:** on a subject's page, open *My OneNote notes* and paste each module's *Copy Link to Page* link (and the subject's *Copy Link to Section*). In the reader, 📓 opens the closest one: this part → this module → whole subject. ✎ next to it links a single part.
 - **Updating in a-Shell:** save the new `study-journal-ipad.zip` into a-Shell's folder (choose *Replace*) and run `python3 ~/Documents/study-journal/serve.py` from anywhere. It installs the newest zip, restarts itself on the new code, and prints the books it found. If an old copy ever refuses to update, this one line always installs the newest zip and starts it:
   `python3 -c "import os,glob,zipfile;os.chdir(os.path.expanduser('~/Documents'));z=max(glob.glob('study-journal*.zip'),key=os.path.getmtime);print('Installing',z);zipfile.ZipFile(z).extractall();__file__=os.path.abspath('study-journal/serve.py');exec(open(__file__).read())"`
 - **Settings → Save backup file** about once a week. Keep the file in iCloud Drive. *Restore* brings everything back on a new iPad.
@@ -110,3 +115,11 @@ It uses the PDF's own bookmarks for modules, sections and sub-sections. Then it 
 | References | Skipped |
 
 Item ids (for example `m3.s4.2.p1` = LM3, section 4, sub-section 2, paragraph 1) are what ticks and highlights are stored against. Re-importing the same book keeps them.
+
+## What we took from Open Notebook
+
+[Open Notebook](https://github.com/lfnovo/open-notebook) (MIT) is a self-hosted NotebookLM: Python, FastAPI, Next.js and SurrealDB, built around AI models. None of its code can run on an iPad without a server, so we borrowed ideas, not code:
+
+- **Taken:** notebooks of sources → subjects of books; text search across everything with filters per notebook → *Search*; quick search shortcut (⌘K) → `/` or ⌘K.
+- **Left out on purpose (needs AI keys and a server):** chat with your sources, "Ask" answers with citations, vector search, AI notes and insights (transformations), podcast generation, the REST API and MCP server.
+- **Not needed:** its own Markdown notes (notes live in OneNote, linked from every module), web/audio sources, multi-language UI, password protection.

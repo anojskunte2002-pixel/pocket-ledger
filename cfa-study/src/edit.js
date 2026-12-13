@@ -51,6 +51,7 @@ export function applyOp(tree, op) {
     a.regions = joinRegions(a.regions, b.regions);
     a.lineBoxes = [...a.lineBoxes, ...b.lineBoxes];
     a.words = (a.words || 0) + (b.words || 0);
+    if (a.tl || b.tl) a.tl = [...(a.tl || []), ...(b.tl || [])];
     if (b.solution) a.solution = joinRegions(a.solution || [], b.solution);
     fa.node.items.splice(fa.i + 1, 1);
     relabel(fa.node);
@@ -74,6 +75,11 @@ export function applyOp(tree, op) {
     const words = it.words || 0;
     const part2 = { kind: it.kind, id: op.newId, label: it.kind === 'para' ? '' : `${it.label} (cont.)`, regions: r2, lineBoxes: second,
       page: r2[0].page, preview: op.preview || '…', words: Math.round(words * share) };
+    if (it.tl) {
+      const after = (t) => t[0] > page || (t[0] === page && t[1] >= y);
+      part2.tl = it.tl.filter(after);
+      it.tl = it.tl.filter((t) => !after(t));
+    }
     it.regions = r1; it.lineBoxes = first; it.words = words - part2.words;
     f.node.items.splice(f.i + 1, 0, part2);
     relabel(f.node);

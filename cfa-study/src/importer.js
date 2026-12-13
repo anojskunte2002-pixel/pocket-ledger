@@ -400,6 +400,8 @@ function finalise(it, ctx) {
   // [page, top, bottom, left, right] of each text line, so highlights snap to lines
   it.lineBoxes = it.lines.filter((l) => l.hm > ctx.bodySize - 2.5).map((l) => [l.page, Math.round(l.y - l.h * 0.85), Math.round(l.y + l.h * 0.22), Math.round(l.x), Math.round(l.x1 || l.x + 300)]);
   it.page = it.regions[0].page;
+  // the words of every line, for searching: [page, baseline y, text]
+  it.tl = it.lines.filter((l) => l.text && l.text.trim()).map((l) => [l.page, Math.round(l.y), l.text]);
   const words = it.lines.filter((l) => l.hm > ctx.bodySize - 1.5).map((l) => l.text).join(' ')
     .replace(/^(EXAMPLE \d+|KNOWLEDGE CHECK|QUESTION SET|LEARNING MODULE OVERVIEW|CODE:)\s*/, '');
   it.preview = words.replace(/\s+/g, ' ').slice(0, 90);

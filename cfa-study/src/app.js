@@ -5,6 +5,7 @@ import { MOODS, moodById, startSky, drawThumb } from './sky.js';
 import { applyOp, applyOps, recount } from './edit.js';
 import { exportForNotion } from './export.js';
 import { buildProgress, bindProgress } from './progress.js';
+import { search as runSearch, snippet, hasText } from './search.js';
 
 // ---------- state ----------
 const state = {
@@ -25,7 +26,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13e';
+const APP_VERSION = '2026-12-13f (search, OneNote links, import all)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -56,7 +57,7 @@ function indexSubject(rec) {
 
 async function loadAll() {
   const subs = await db.all('subjects');
-  subs.sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.title.localeCompare(b.title));
+  subs.sort((a, b) => (a.order ?? curriculumOrder(a.title)) - (b.order ?? curriculumOrder(b.title)) || a.title.localeCompare(b.title));
   state.subjects = new Map(subs.map((s) => [s.id, indexSubject(s)]));
   const prog = await db.all('progress');
   state.progress = new Map(prog.map((p) => [p.key, p.doneAt]));
@@ -123,6 +124,7 @@ const routes = [
   [/^#\/r\/([^/]+)\/(.+)$/, viewReader],
   [/^#\/h\/([^/]+)\/([^/]+)$/, viewHighlights],
   [/^#\/settings$/, viewSettings],
+  [/^#\/search(?:\/(.*))?$/, (q) => viewSearch(q || '')],
   [/^#\/progress$/, viewProgress],
   [/^#\/today$/, () => viewDay(today())],
   [/^#\/today\/([^/]+)\/([^/]+)$/, (sid, mid) => viewDay(today(), sid, mid)],
@@ -150,6 +152,7 @@ function shell(inner, { crumbs = [], wide = false } = {}) {
   return `<header class="topbar">
       <a class="brand" href="#/"><span class="brand-mark">❦</span><span class="brand-text"> The Study Journal</span></a>
       <nav class="tabs">${[['#/', 'Library', location.hash.length < 3 || location.hash.startsWith('#/s/') || location.hash.startsWith('#/h/')], ['#/today', 'Today', location.hash.startsWith('#/today') || location.hash.startsWith('#/day/')], ['#/calendar', 'Calendar', location.hash.startsWith('#/calendar')], ['#/progress', 'Progress', location.hash === '#/progress'], ['#/settings', 'Settings', location.hash === '#/settings']].map(([h, t, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</nav>
+      <a class="mood-btn search-btn ${location.hash.startsWith('#/search') ? 'on' : ''}" href="#/search" aria-label="Search all books" title="Search all books ( / )">⌕<span class="mood-btn-text"> Search</span></a>
       <button class="mood-btn" data-mood-open aria-label="Change background mood">✦<span class="mood-btn-text"> Mood</span></button>
     </header>
     <main class="${wide ? 'wide' : ''}">${crumbHtml}${inner}</main>`;
@@ -227,27 +230,32 @@ async function fillAShellBooks() {
   if (!boxes.length) return;
   const list = await aShellBooks();
   const have = new Set((await db.all('books')).map((b) => b.title));
+  const fresh = (list || []).filter((b) => !have.has(b.name));
   const again = '<button class="btn small" data-ab-again>Check again</button>';
   const html = list == null
     ? `<p class="muted small"><b>a-Shell isn't answering.</b> The iPad pauses a-Shell soon after you leave it. Open a-Shell, run <code>python3 ~/Documents/study-journal/serve.py</code>, then come straight back here. This list refreshes by itself. ${again}</p>`
     : !list.length
       ? `<p class="muted small">No books in a-Shell's folder yet. In the Files app, select your <b>.cnote</b> or PDF files → <b>Move</b> (or Copy) → <b>On My iPad › a-Shell</b>. ${again}</p>`
-      : `<div class="eyebrow">Books in a-Shell's folder</div><ul class="ab-list">${list.map((b) => `<li><span class="grow"><b>${esc(b.name)}</b> <span class="muted small">${(b.size / 1048576).toFixed(1)} MB</span></span>
+      : `<div class="eyebrow">Books in a-Shell's folder</div>${fresh.length > 1 ? `<button class="btn primary ab-all" data-ab-all>Import all ${fresh.length} new books</button>` : ''}<ul class="ab-list">${list.map((b) => `<li><span class="grow"><b>${esc(b.name)}</b> <span class="muted small">${(b.size / 1048576).toFixed(1)} MB</span></span>
           ${have.has(b.name) ? '<span class="small ab-done">✓ imported</span>' : ''}<button class="btn small ${have.has(b.name) ? '' : 'primary'}" data-ab="${esc(b.path)}" data-ab-name="${esc(b.name)}">${have.has(b.name) ? 'Import again' : 'Import'}</button></li>`).join('')}</ul>`;
   for (const box of boxes) {
     if (!box.isConnected) continue;
     box.innerHTML = html;
     box.querySelector('[data-ab-again]')?.addEventListener('click', (e) => { e.target.textContent = 'Checking…'; fillAShellBooks(); });
-    box.querySelectorAll('[data-ab]').forEach((btn) => btn.addEventListener('click', () => runImport({
-      name: btn.dataset.abName,
-      read: async () => {
-        let r;
-        try { r = await fetch(`./_books/${btn.dataset.ab.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' }); } catch { r = { ok: false }; }
-        if (!r.ok) throw Object.assign(new Error('a-Shell could not hand over this file. Open a-Shell, run python3 ~/Documents/study-journal/serve.py, come straight back and tap Import again.'), { friendly: true });
-        return new Uint8Array(await r.arrayBuffer());
-      },
-    })));
+    box.querySelectorAll('[data-ab]').forEach((btn) => btn.addEventListener('click', () => runImport(aShellSource(btn.dataset.ab, btn.dataset.abName))));
+    box.querySelector('[data-ab-all]')?.addEventListener('click', () => importAll(fresh.map((b) => aShellSource(b.path, b.name))));
   }
+}
+function aShellSource(path, name) {
+  return {
+    name,
+    read: async () => {
+      let r;
+      try { r = await fetch(`./_books/${path.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' }); } catch { r = { ok: false }; }
+      if (!r.ok) throw Object.assign(new Error('a-Shell could not hand over this file. Open a-Shell, run python3 ~/Documents/study-journal/serve.py, come straight back and tap Import again.'), { friendly: true });
+      return new Uint8Array(await r.arrayBuffer());
+    },
+  };
 }
 
 // Coming back from a-Shell to the app: look for books again.
@@ -276,6 +284,29 @@ async function readFileBytes(file) {
   }
 }
 
+// Imports one book and saves it. Throws on failure. Returns the ids of the subjects it held.
+async function importOne(src, setP) {
+  const raw = await src.read();
+  const pdfBytes = extractPdf(raw);
+  setP(0.02, 'Finding learning modules, paragraphs and examples…');
+  const doc = await openPdf(pdfBytes);
+  try {
+    const result = await importBook(doc, { onProgress: (p) => setP(p) });
+    const bookId = `book-${slug(result.subjects.map((s) => s.title).join('-'))}`;
+    await db.put('books', { id: bookId, title: src.name, pdf: pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength), importedAt: new Date().toISOString(), pageSize: result.pageSize });
+    state.docs.delete(bookId);
+    const ids = [];
+    for (const tree of result.subjects) {
+      const id = slug(tree.title);
+      const origTree = structuredClone(tree);
+      applyOps(tree, (await db.meta(`edits:${id}`)) || []);
+      await db.put('subjects', { id, bookId, title: tree.title, tree, origTree, importedAt: new Date().toISOString() });
+      ids.push(id);
+    }
+    return ids;
+  } finally { doc.destroy?.(); }
+}
+
 async function runImport(src) {
   const file = src.file || { name: src.name, size: '', type: '' };
   const overlay = document.createElement('div');
@@ -284,33 +315,97 @@ async function runImport(src) {
   document.body.appendChild(overlay);
   const setP = (p, msg) => { overlay.querySelector('.bar span').style.width = `${Math.round(p * 100)}%`; if (msg) overlay.querySelector('[data-msg]').textContent = msg; };
   try {
-    const raw = await src.read();
-    const pdfBytes = extractPdf(raw);
-    setP(0.02, 'Finding learning modules, paragraphs and examples…');
-    const doc = await openPdf(pdfBytes);
-    const result = await importBook(doc, { onProgress: (p) => setP(p) });
-    const bookId = `book-${slug(result.subjects.map((s) => s.title).join('-'))}`;
-    await db.put('books', { id: bookId, title: file.name, pdf: pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength), importedAt: new Date().toISOString(), pageSize: result.pageSize });
-    state.docs.delete(bookId);
-    for (const tree of result.subjects) {
-      const id = slug(tree.title);
-      const origTree = structuredClone(tree);
-      applyOps(tree, (await db.meta(`edits:${id}`)) || []);
-      const rec = { id, bookId, title: tree.title, tree, origTree, importedAt: new Date().toISOString() };
-      await db.put('subjects', rec);
-    }
+    const ids = await importOne(src, setP);
     await askPersistence();
     await loadAll();
     overlay.remove();
-    const first = slug(result.subjects[0].title);
-    location.hash = `#/s/${first}`;
-    if (location.hash === `#/s/${first}`) route();
+    location.hash = `#/s/${ids[0]}`;
+    if (location.hash === `#/s/${ids[0]}`) route();
   } catch (e) {
     console.error(e);
     const detail = e.friendly ? '' : `<p class="muted small">Details for Claude: ${esc(e.name || 'Error')} · step: ${esc(overlay.querySelector('[data-msg]')?.textContent || '')} · ${esc(String(file.size))} bytes · ${esc(file.type || 'no type')}</p>`;
     overlay.querySelector('.modal-card').innerHTML = `<h3>Couldn't import this file</h3><p>${esc(e.message)}</p>${detail}<button class="btn" data-close>Close</button>`;
     overlay.querySelector('[data-close]').onclick = () => overlay.remove();
   }
+}
+
+// Imports several books one after another. One bad file doesn't stop the rest.
+async function importAll(srcs) {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal';
+  overlay.innerHTML = `<div class="modal-card"><h3 data-head>Importing ${srcs.length} books</h3><p class="small" data-name></p><p class="muted small" data-msg>Starting…</p>${bar(0, 1)}<p class="muted small">Keep a-Shell open until this finishes.</p></div>`;
+  document.body.appendChild(overlay);
+  const ok = [], failed = [];
+  for (let k = 0; k < srcs.length; k++) {
+    overlay.querySelector('[data-name]').innerHTML = `Book ${k + 1} of ${srcs.length}: <b>${esc(srcs[k].name)}</b>`;
+    const setP = (p, msg) => { overlay.querySelector('.bar span').style.width = `${Math.round(((k + p) / srcs.length) * 100)}%`; if (msg) overlay.querySelector('[data-msg]').textContent = msg; };
+    try { await importOne(srcs[k], setP); ok.push(srcs[k].name); } catch (e) { console.error(e); failed.push([srcs[k].name, e.message]); }
+  }
+  await askPersistence();
+  await loadAll();
+  overlay.querySelector('.modal-card').innerHTML = `<h3>${ok.length} of ${srcs.length} books imported</h3>
+    ${ok.length ? `<p class="small">${ok.map(esc).join(' · ')}</p>` : ''}
+    ${failed.length ? `<p><b>Couldn't import:</b></p><ul class="small">${failed.map(([n, m]) => `<li><b>${esc(n)}</b>: ${esc(m)}</li>`).join('')}</ul>` : ''}
+    <button class="btn primary" data-close>Done</button>`;
+  overlay.querySelector('[data-close]').onclick = () => { overlay.remove(); location.hash = '#/'; route(); };
+}
+
+// ---------- OneNote links ----------
+// One link per subject (a OneNote section), per module (a page) and, if you like, per part of a module.
+// The reader opens the closest one: part → module → subject.
+const noteKey = (...parts) => `onenote:${parts.filter(Boolean).join('/')}`;
+const NOTE_LEVELS = { section: 'This part', module: 'This module', subject: 'Whole subject' };
+async function noteLinks(sid, mid, secId) {
+  return {
+    section: secId ? await db.meta(noteKey(sid, mid, secId)) : null,
+    module: mid ? await db.meta(noteKey(sid, mid)) : null,
+    subject: await db.meta(noteKey(sid)),
+  };
+}
+const closestNote = (l) => (l.section && { url: l.section, level: 'section' }) || (l.module && { url: l.module, level: 'module' }) || (l.subject && { url: l.subject, level: 'subject' }) || null;
+const noteAnchor = (url, label, cls = 'btn') => `<a class="${cls}" href="${esc(url)}" ${/^https?:/i.test(url) ? 'target="_blank" rel="noopener"' : ''}>${label}</a>`;
+
+// The box where you paste a OneNote link. `levels` = which of section/module/subject can be chosen.
+async function editNoteLink({ sid, module, section, level }) {
+  const rec = state.subjects.get(sid);
+  const links = await noteLinks(sid, module?.id, section?.id);
+  const names = { section: section && `“${section.title}”`, module: module && `LM${module.num} ${module.title}`, subject: rec.title };
+  const levels = ['section', 'module', 'subject'].filter((l) => names[l]);
+  let cur = level && levels.includes(level) ? level : levels[0];
+  const overlay = document.createElement('div');
+  overlay.className = 'modal';
+  const how = (l) => l === 'subject'
+    ? 'In OneNote, long-press this subject’s <b>section</b> in the section list → <b>Copy Link to Section</b>.'
+    : 'In OneNote, long-press the <b>page</b> in the page list (or open it and tap <b>⋯</b>) → <b>Copy Link to Page</b>.';
+  const draw = () => {
+    overlay.innerHTML = `<div class="modal-card notes-card"><h3>📓 Link my OneNote notes</h3>
+      ${levels.length > 1 ? `<div class="seg" role="radiogroup">${levels.map((l) => `<button class="${l === cur ? 'on' : ''}" data-level="${l}" role="radio" aria-checked="${l === cur}">${NOTE_LEVELS[l]}${links[l] ? ' ✓' : ''}</button>`).join('')}</div>` : ''}
+      <p class="small"><b>${esc(names[cur])}</b></p>
+      <p class="muted small">${how(cur)} Then paste it here.</p>
+      <input type="url" data-url placeholder="Paste the OneNote link" value="${esc(links[cur] || '')}">
+      <div class="row notes-actions"><button class="btn primary" data-save>Save</button>${links[cur] ? `<button class="btn danger" data-clear>Remove</button>` : ''}<button class="btn" data-close>Cancel</button></div>
+    </div>`;
+    overlay.querySelector('[data-url]').focus();
+  };
+  draw();
+  document.body.appendChild(overlay);
+  const close = (changed) => { overlay.remove(); document.removeEventListener('keydown', onKey); if (changed) route(); };
+  const onKey = (e) => { if (e.key === 'Escape') close(false); };
+  document.addEventListener('keydown', onKey);
+  const key = (l) => l === 'subject' ? noteKey(sid) : l === 'module' ? noteKey(sid, module.id) : noteKey(sid, module.id, section.id);
+  overlay.addEventListener('click', async (e) => {
+    if (e.target === overlay || e.target.closest('[data-close]')) return close(false);
+    const lv = e.target.closest('[data-level]');
+    if (lv) { cur = lv.dataset.level; return draw(); }
+    if (e.target.closest('[data-clear]')) { await db.del('meta', key(cur)); return close(true); }
+    if (e.target.closest('[data-save]')) {
+      const url = overlay.querySelector('[data-url]').value.trim();
+      if (!/^(https?:|onenote:|ms-onenote:)/i.test(url)) { alert('That doesn\'t look like a OneNote link. In OneNote use Copy Link to Page (or Copy Link to Section), then paste.'); return; }
+      await db.meta(key(cur), url);
+      return close(true);
+    }
+  });
+  overlay.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-url]')) overlay.querySelector('[data-save]').click(); });
 }
 
 async function viewSubject(sid) {
@@ -324,7 +419,22 @@ async function viewSubject(sid) {
       <div class="grow"><h3>${esc(m.title)}</h3><div class="muted small">${countsLine(m.counts)} · p.${m.page + 1}</div>${bar(d, items.length)}</div>
       <div class="pct">${pct(d, items.length)}%</div></a>`;
   }).join('');
-  app.innerHTML = shell(`<h1>${esc(rec.title)}</h1><p class="muted">${countsLine(rec.tree.counts)}</p><div class="list">${rows}</div>`, { crumbs: [['Library', '#/'], [rec.title]] });
+  const subjLink = await db.meta(noteKey(sid));
+  const modLinks = await Promise.all(rec.tree.modules.map((m) => db.meta(noteKey(sid, m.id))));
+  const linked = modLinks.filter(Boolean).length + (subjLink ? 1 : 0);
+  const noteRow = (label, url, attrs) => `<li><span class="grow">${label}</span>${url ? noteAnchor(url, 'Open ↗', 'btn small') : '<span class="muted small">not linked</span>'}<button class="btn small" ${attrs}>${url ? 'Change' : 'Link'}</button></li>`;
+  app.innerHTML = shell(`<div class="module-head"><div><h1>${esc(rec.title)}</h1><p class="muted">${countsLine(rec.tree.counts)}</p></div>
+      <div class="module-actions">${subjLink ? noteAnchor(subjLink, '📓 Open my notes ↗') : ''}</div></div>
+    <div class="list">${rows}</div>
+    <details class="card notes-links" ${!linked || state.notesOpen === sid ? 'open' : ''}><summary><h3>📓 My OneNote notes</h3><span class="muted small">${linked} of ${rec.tree.modules.length + 1} linked</span></summary>
+      <p class="muted small">Link each module’s OneNote page once. Then <b>📓 My notes</b> shows on the module and inside the reader, so one tap takes you from any paragraph to your notes. You can also link a single part from inside the reader.</p>
+      <ul class="plain notes-list">${noteRow(`<b>Whole subject</b> <span class="muted small">(your OneNote section for ${esc(rec.title)})</span>`, subjLink, 'data-note-level="subject"')}
+      ${rec.tree.modules.map((m, i) => noteRow(`LM${m.num} ${esc(m.title)}`, modLinks[i], `data-note-level="module" data-note-mid="${m.id}"`)).join('')}</ul>
+    </details>`, { crumbs: [['Library', '#/'], [rec.title]] });
+  app.querySelector('.notes-links').addEventListener('toggle', (e) => { state.notesOpen = e.target.open ? sid : null; });
+  app.querySelectorAll('[data-note-level]').forEach((b) => b.addEventListener('click', () => editNoteLink({
+    sid, level: b.dataset.noteLevel, module: rec.tree.modules.find((m) => m.id === b.dataset.noteMid),
+  })));
 }
 
 function itemRow(sid, it, next) {
@@ -338,14 +448,14 @@ function itemRow(sid, it, next) {
     </a>${state.editMode && next ? `<button class="btn small join-btn" data-join="${esc(it.id)}" data-join-next="${esc(next.id)}" title="Join ${esc(it.label)} with the item below">Join ↓</button>` : ''}</li>`;
 }
 
-function nodeBlock(sid, node, depth) {
+function nodeBlock(sid, node, depth, noteUrl) {
   const items = depth === 0 ? itemsOfSection(node) : itemsOfNode(node);
   const d = countDone(sid, items);
   const own = node.items.length ? `<ul class="items">${node.items.map((it, i) => itemRow(sid, it, node.items[i + 1])).join('')}</ul>` : '';
   const subs = depth === 0 ? node.subsections.map((ss) => nodeBlock(sid, ss, 1)).join('') : '';
   const tag = depth === 0 ? 'h3' : 'h4';
   return `<details class="node depth-${depth}" ${depth === 0 && d < items.length ? 'open' : ''} ${depth === 1 ? 'open' : ''}>
-    <summary><${tag}>${esc(node.title)}</${tag}><span class="muted small">${d}/${items.length}</span>${bar(d, items.length)}</summary>
+    <summary><${tag}>${esc(node.title)}</${tag}>${noteUrl ? noteAnchor(noteUrl, '📓', 'note-dot') : ''}<span class="muted small">${d}/${items.length}</span>${bar(d, items.length)}</summary>
     ${node.los?.length ? `<p class="los">${esc(node.los.join(' '))}</p>` : ''}
     ${own}${subs}</details>`;
 }
@@ -358,7 +468,10 @@ async function viewModule(sid, mid) {
   const d = countDone(sid, items);
   const firstOpen = items.find((it) => !isDone(sid, it.id)) || items[0];
   const hl = (await db.all('highlights')).filter((h) => h.key.startsWith(`${sid}/${mid}.`) && h.marks.length).length;
-  const noteUrl = await db.meta(`onenote:${sid}/${mid}`);
+  const links = await noteLinks(sid, mid);
+  const noteUrl = links.module || links.subject;
+  const secLinks = new Map();
+  for (const s of m.sections) { const u = await db.meta(noteKey(sid, mid, s.id)); if (u) secLinks.set(s.id, u); }
   const edits = ((await db.meta(`edits:${sid}`)) || []).length;
   const vids = (await db.all('videos')).filter((v) => v.subject === rec.title && v.moduleId === mid);
   const vidMin = vids.reduce((n, v) => n + (+v.minutes || 0), 0);
@@ -369,8 +482,8 @@ async function viewModule(sid, mid) {
       <div class="module-actions">
         ${firstOpen ? `<a class="btn primary" href="#/r/${sid}/${encodeURIComponent(firstOpen.id)}">${d ? 'Continue' : 'Start reading'} →</a>` : ''}
         <a class="btn" href="#/h/${sid}/${mid}">My highlights${hl ? ` (${hl})` : ''}</a>
-        ${noteUrl ? `<a class="btn" href="${esc(noteUrl)}" target="_blank" rel="noopener">Open my notes ↗</a><button class="btn small" data-onenote title="Change OneNote link">✎</button>`
-          : `<button class="btn" data-onenote>Link my OneNote page</button>`}
+        ${noteUrl ? `${noteAnchor(noteUrl, links.module ? '📓 Open my notes ↗' : '📓 Subject notes ↗')}<button class="btn small" data-onenote title="Change OneNote link">✎</button>`
+          : `<button class="btn" data-onenote>📓 Link my OneNote page</button>`}
         <a class="btn" href="#/today/${sid}/${mid}">+ Log video</a>
         <button class="btn ${state.editMode ? 'primary' : ''}" data-edit-mode aria-pressed="${state.editMode}">${state.editMode ? 'Done editing' : 'Edit splits'}</button>
       </div>
@@ -379,23 +492,11 @@ async function viewModule(sid, mid) {
       To split one, open it and tap <b>✂ Split</b>, then tap the line where the new item should start. Your edits are kept if you import the book again.</span>
       ${edits ? `<button class="btn small" data-undo-edit>Undo last edit (${edits} made)</button>` : ''}</div>` : ''}
     <p class="muted small module-meta">Videos for this module: ${vids.length ? `${vids.length} logged · ${fmtMin(vidMin)}` : 'none logged yet'}</p>
-    <div class="onenote-form card" hidden>
-      <h4>Link your OneNote page for LM${m.num}</h4>
-      <p class="muted small">In OneNote, open the page for this module, tap <b>⋯ → Copy Link to Page</b>, then paste it here.</p>
-      <div class="row"><input type="url" placeholder="Paste the OneNote link" value="${esc(noteUrl || '')}" data-onenote-url><button class="btn primary" data-onenote-save>Save</button>${noteUrl ? '<button class="btn danger" data-onenote-clear>Remove</button>' : ''}</div>
-    </div>
     ${bar(d, items.length)}
-    <div class="tree">${m.sections.map((s) => nodeBlock(sid, s, 0)).join('')}</div>
+    <div class="tree">${m.sections.map((s) => nodeBlock(sid, s, 0, secLinks.get(s.id))).join('')}</div>
   `, { crumbs: [['Library', '#/'], [rec.title, `#/s/${sid}`], [`LM ${m.num}`]] });
 
-  const form = app.querySelector('.onenote-form');
-  app.querySelectorAll('[data-onenote]').forEach((b) => b.addEventListener('click', () => { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('input').focus(); }));
-  form.querySelector('[data-onenote-save]').addEventListener('click', async () => {
-    const url = form.querySelector('input').value.trim();
-    if (!/^(https?:|onenote:|ms-onenote:)/i.test(url)) { alert('That doesn\'t look like a OneNote link. In OneNote use ⋯ → Copy Link to Page.'); return; }
-    await db.meta(`onenote:${sid}/${mid}`, url); route();
-  });
-  form.querySelector('[data-onenote-clear]')?.addEventListener('click', async () => { await db.del('meta', `onenote:${sid}/${mid}`); route(); });
+  app.querySelectorAll('[data-onenote]').forEach((b) => b.addEventListener('click', () => editNoteLink({ sid, module: m, level: 'module' })));
 
   app.querySelector('[data-edit-mode]').addEventListener('click', () => { state.editMode = !state.editMode; route(); });
   app.querySelector('[data-undo-edit]')?.addEventListener('click', async () => { if (confirm('Undo your last join or split?')) { await undoEdit(sid); route(); } });
@@ -443,6 +544,7 @@ async function viewReader(sid, itemId) {
   const prev = rec.flat[pos - 1]?.item, next = rec.flat[pos + 1]?.item;
   const done = isDone(sid, it.id);
   const splitting = state.editMode && state.splitItem === it.id;
+  const note = closestNote(await noteLinks(sid, f.module.id, f.section.id));
   document.body.classList.add('reading');
   app.innerHTML = `
     <header class="reader-top">
@@ -452,6 +554,8 @@ async function viewReader(sid, itemId) {
         <div class="reader-title">${esc(it.label)} <span class="muted">· ${nth} of ${siblings.length} · p.${it.page + 1}</span></div>
       </div>
       ${state.editMode && it.lineBoxes.length > 1 ? `<button class="btn small ${splitting ? 'primary' : ''}" data-split-toggle title="Split this item in two">✂ Split</button>` : ''}
+      <div class="notes-tools">${note ? `${noteAnchor(note.url, '📓<span class="btn-text"> My notes</span>', 'btn small notes-btn')}<button class="icon-btn small-icon" data-notes-edit title="Change which OneNote page opens here" aria-label="Change notes link">✎</button>`
+        : `<button class="btn small" data-notes-edit title="Link your OneNote notes">📓<span class="btn-text"> Link notes</span></button>`}</div>
       <div class="hl-tools" role="group" aria-label="Highlighter">
         <button class="icon-btn ${state.highlighter ? 'on' : ''}" data-hl-toggle title="Highlighter (H)" aria-pressed="${state.highlighter}">✎</button>
         ${Object.keys(COLORS).map((c) => `<button class="swatch sw-${c} ${state.highlightColor === c ? 'on' : ''}" data-color="${c}" aria-label="${c} highlighter"></button>`).join('')}
@@ -472,6 +576,7 @@ async function viewReader(sid, itemId) {
   await drawCrops(crops, doc, rec.bookId, it.regions, it, marksRec, rec.tree.columns);
 
   const go = (id) => { if (id) location.hash = `#/r/${sid}/${encodeURIComponent(id)}`; };
+  app.querySelector('[data-notes-edit]').addEventListener('click', () => editNoteLink({ sid, module: f.module, section: f.section, level: note?.level || 'module' }));
   app.querySelector('[data-split-toggle]')?.addEventListener('click', () => { state.splitItem = splitting ? null : it.id; route(); });
   document.body.classList.toggle('splitting', splitting);
   if (splitting) {
@@ -824,6 +929,12 @@ async function viewSettings() {
 // ---------- time helpers ----------
 const LEVEL2_SUBJECTS = ['Quantitative Methods', 'Economics', 'Financial Statement Analysis', 'Corporate Issuers', 'Equity Valuation',
   'Fixed Income', 'Derivatives', 'Alternative Investments', 'Portfolio Management', 'Ethical and Professional Standards'];
+// Books are listed in the curriculum's order, whatever order they were imported in.
+function curriculumOrder(title) {
+  const t = String(title).toLowerCase();
+  const i = LEVEL2_SUBJECTS.findIndex((s) => t.startsWith(s.toLowerCase().split(' ')[0]));
+  return i < 0 ? 99 : i;
+}
 function fmtMin(m) {
   m = Math.round(m || 0);
   if (m < 60) return `${m}m`;
@@ -1124,6 +1235,64 @@ function openMoodSheet() {
   overlay.addEventListener('click', (e) => { if (e.target === overlay || e.target.closest('[data-close]')) close(); });
 }
 document.addEventListener('click', (e) => { if (e.target.closest('[data-mood-open]')) openMoodSheet(); });
+
+// ---------- search (Open Notebook's text search, offline) ----------
+async function viewSearch(q) {
+  const subs = [...state.subjects.values()];
+  app.innerHTML = shell(`<h1>Search all books</h1>
+    <form class="search-form" data-search-form role="search">
+      <input type="search" data-q value="${esc(q)}" placeholder='Words, or "an exact phrase"' autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Search all books">
+      <button class="btn primary">Search</button></form>
+    <div data-results aria-live="polite"></div>`, { crumbs: [['Library', '#/'], ['Search']] });
+  const input = app.querySelector('[data-q]'), box = app.querySelector('[data-results]');
+  let shown = 60;
+  const render = () => {
+    const v = input.value.trim();
+    const noText = subs.filter((r) => !hasText(r));
+    const old = noText.length ? `<p class="muted small search-note">${noText.map((r) => esc(r.title)).join(', ')} ${noText.length === 1 ? 'was' : 'were'} imported before search existed. Import ${noText.length === 1 ? 'it' : 'them'} again from the a-Shell list to include ${noText.length === 1 ? 'it' : 'them'}. Your ticks and highlights stay.</p>` : '';
+    if (!subs.length) { box.innerHTML = '<p class="muted">Import a book first, then you can search every paragraph, example and question in it.</p>'; return; }
+    if (!v) {
+      box.innerHTML = `<div class="card search-tips"><b>Search every book at once</b>
+        <ul class="small muted"><li>Type a few words: <i>unit root</i>, <i>cap rate</i>, <i>Durbin Watson</i>. Every word must appear.</li>
+        <li>Use quotes for an exact phrase: <i>"log-linear"</i>.</li>
+        <li>Word endings don't matter: <i>swap</i> also finds <i>swaps</i>.</li>
+        <li>Tap a result to open that paragraph. Press <kbd>/</kbd> anywhere to come back here.</li></ul></div>${old}`;
+      return;
+    }
+    const pool = subs.filter(hasText);
+    const res = runSearch(pool, v, { limit: Infinity });
+    const per = new Map();
+    for (const r of res.results) per.set(r.rec.id, (per.get(r.rec.id) || 0) + 1);
+    const only = state.searchIn && per.has(state.searchIn) ? state.searchIn : '';
+    const list = only ? res.results.filter((r) => r.rec.id === only) : res.results;
+    const chips = per.size > 1 ? `<div class="chips search-chips"><button class="chip ${only ? '' : 'on'}" data-in="">All books · ${res.total}</button>${pool.filter((r) => per.has(r.id)).map((r) => `<button class="chip ${only === r.id ? 'on' : ''}" data-in="${r.id}">${esc(r.title)} · ${per.get(r.id)}</button>`).join('')}</div>` : '';
+    const mods = res.modules.length ? `<div class="eyebrow">Modules</div><div class="search-mods">${res.modules.map(({ rec, m }) => `<a class="chip" href="#/s/${rec.id}/${m.id}">${esc(rec.title)} › LM${m.num} ${esc(m.title)}</a>`).join('')}</div>` : '';
+    const hits = list.slice(0, shown).map((r) => {
+      const done = isDone(r.rec.id, r.f.item.id);
+      return `<a class="card search-hit ${done ? 'done' : ''}" href="#/r/${r.rec.id}/${encodeURIComponent(r.f.item.id)}">
+        <div class="small muted">${esc(r.rec.title)} › LM${r.f.module.num} ${esc(r.f.module.title)} › ${esc(r.f.node.title)}</div>
+        <div class="search-label"><b>${esc(r.f.item.label)}</b> <span class="muted small">· p.${r.f.item.page + 1}${done ? ' · ✓ done' : ''}</span></div>
+        <p class="search-snip">${snippet(r, res.terms, esc)}</p></a>`;
+    }).join('');
+    box.innerHTML = `<p class="muted small">${res.total ? `${res.total} place${res.total === 1 ? '' : 's'} found` : 'Nothing found. Try fewer or shorter words.'}</p>${chips}${mods}
+      <div class="search-list">${hits}</div>${list.length > shown ? `<button class="btn" data-more>Show more (${list.length - shown} left)</button>` : ''}${old}`;
+  };
+  let t;
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { shown = 60; history.replaceState(null, '', `#/search/${encodeURIComponent(input.value)}`); render(); }, 200); });
+  app.querySelector('[data-search-form]').addEventListener('submit', (e) => { e.preventDefault(); input.blur(); clearTimeout(t); history.replaceState(null, '', `#/search/${encodeURIComponent(input.value)}`); render(); });
+  box.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-in]');
+    if (c) { state.searchIn = c.dataset.in; shown = 60; render(); return; }
+    if (e.target.closest('[data-more]')) { shown += 60; render(); }
+  });
+  render();
+  if (!q) input.focus();
+}
+// Press / (or ⌘K) anywhere to search.
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (e.key === '/' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) { e.preventDefault(); location.hash = '#/search'; }
+});
 
 // ---------- progress ----------
 async function viewProgress() {
