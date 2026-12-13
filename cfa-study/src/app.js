@@ -34,7 +34,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13i (whole-page reading)';
+const APP_VERSION = '2026-12-13j (copy text)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -573,6 +573,7 @@ async function viewReader(sid, itemId) {
         .map(([t, ic, lb, tip]) => `<button class="tool ${state.tool === t ? 'on' : ''}" data-tool="${t}" title="${tip}" aria-pressed="${state.tool === t}">${ic}<span class="tool-text"> ${lb}</span></button>`).join('')}
       <span class="ink-colors" data-colors></span>
       <span class="ink-gap"></span>
+      <button class="tool" data-copy title="Copy this paragraph's text, e.g. to ask ChatGPT about it (C)">📋<span class="tool-text"> Copy</span></button>
       <button class="tool ${state.readView === 'page' ? 'on' : ''}" data-view-toggle aria-pressed="${state.readView === 'page'}" title="${state.readView === 'page' ? 'Showing the whole book page. Tap to see just this paragraph.' : 'Showing just this paragraph. Tap to see the whole book page.'}">📄<span class="tool-text"> Whole page</span></button>
       <button class="tool" data-undo title="Undo (⌘Z)" disabled>↶<span class="tool-text"> Undo</span></button>
       <button class="tool" data-pad-toggle title="A lined space under this paragraph for your own writing">✍️<span class="tool-text"> Writing space</span></button>
@@ -618,6 +619,7 @@ async function viewReader(sid, itemId) {
     if (pc) { state.penColor = pc.dataset.pen; return setTool('pen'); }
     if (e.target.closest('[data-undo]')) { await inkUndo(marksRec, inkEnv); inkEnv.onChange(); return; }
     if (e.target.closest('[data-pad-toggle]')) togglePad();
+    if (e.target.closest('[data-copy]')) openCopy({ doc, rec, f, it });
     if (e.target.closest('[data-view-toggle]')) {
       state.readView = state.readView === 'page' ? 'cut' : 'page';
       localStorage.setItem('study-journal-view', state.readView);
@@ -686,7 +688,7 @@ async function viewReader(sid, itemId) {
   });
 
   const onKey = (e) => {
-    if (e.target.closest('input, textarea')) return;
+    if (e.target.closest('input, textarea') || document.querySelector('.modal')) return;
     if (e.code === 'Space') { e.preventDefault(); markAndNext(); }
     else if (e.key === 'ArrowRight') go(next?.id);
     else if (e.key === 'ArrowLeft') go(prev?.id);
@@ -694,6 +696,7 @@ async function viewReader(sid, itemId) {
     else if (e.key === 'h' || e.key === 'H') setTool(state.tool === 'highlight' ? 'none' : 'highlight');
     else if (e.key === 'p' || e.key === 'P') setTool(state.tool === 'pen' ? 'none' : 'pen');
     else if (e.key === 'e' || e.key === 'E') setTool(state.tool === 'eraser' ? 'none' : 'eraser');
+    else if ((e.key === 'c' || e.key === 'C') && !e.metaKey && !e.ctrlKey && !document.querySelector('.copy-card')) openCopy({ doc, rec, f, it });
     else if (e.key === 'Escape') location.hash = `#/s/${sid}/${f.module.id}`;
   };
   document.addEventListener('keydown', onKey);
@@ -914,6 +917,119 @@ function placeBox(container, from) {
   if (from && roomy) return;
   const y = window.scrollY + top - head - 24;
   window.scrollTo({ top: Math.max(0, y), behavior: from ? 'smooth' : 'auto' });
+}
+
+// ---------- copy a paragraph's text (to paste into ChatGPT, notes…) ----------
+// Lines of text from the book page inside the given regions, top to bottom (for books imported before
+// item text was stored, and for solutions).
+async function regionLines(doc, regions) {
+  const out = [];
+  for (const reg of regions) {
+    const page = await doc.getPage(reg.page + 1);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    const parts = tc.items.filter((t) => t.str.trim()).map((t) => ({ s: t.str, x: t.transform[4], w: t.width, y: vp.height - t.transform[5] }))
+      .filter((t) => t.y >= reg.y0 && t.y <= reg.y1 + 2).sort((a, b) => a.y - b.y || a.x - b.x);
+    const rows = [];
+    for (const t of parts) {
+      const row = rows.find((r) => Math.abs(r.y - t.y) < 3.5);
+      if (row) row.parts.push(t); else rows.push({ y: t.y, parts: [t] });
+    }
+    for (const r of rows.sort((a, b) => a.y - b.y)) {
+      r.parts.sort((a, b) => a.x - b.x);
+      let line = '', end = null;
+      for (const t of r.parts) { line += end !== null && t.x - end > 1.5 && !/\s$/.test(line) && !/^\s/.test(t.s) ? ' ' + t.s : t.s; end = t.x + t.w; }
+      out.push(line);
+    }
+  }
+  return out;
+}
+// Book lines → readable text: lines of a paragraph are joined (words split with a hyphen at a line end are put
+// back together); bullet points and the rows of exhibits keep their own lines.
+function joinBookLines(lines, keepLines) {
+  const clean = lines.map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (keepLines) return clean.join('\n');
+  let out = '';
+  for (const l of clean) {
+    if (!out) out = l;
+    else if (/^[■▪•●◆–-]\s/.test(l) || /^[A-D]\.\s/.test(l)) out += '\n' + l;
+    else if (/[a-z]-$/.test(out) && /^[a-z]/.test(l)) out = out.slice(0, -1) + l;
+    else out += ' ' + l;
+  }
+  return out;
+}
+async function itemText(doc, it) {
+  const lines = it.tl?.length ? it.tl.map((t) => t[2]) : await regionLines(doc, it.regions);
+  return joinBookLines(lines, it.kind === 'exhibit');
+}
+async function writeClip(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back below */ }
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.setAttribute('readonly', ''); Object.assign(ta.style, { position: 'fixed', top: '0', opacity: '0' });
+  document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove(); return ok;
+}
+const askPrompt = (text, where) => `I'm studying for CFA Level II (${where}). Please explain this in simple words, with a small example, and then list the key points I should remember for the exam:\n\n${text}`;
+async function openCopy({ doc, rec, f, it }) {
+  if (document.querySelector('.copy-card')) return;
+  const where = `${rec.title}, LM${f.module.num} ${f.module.title} › ${f.section.title}`;
+  const overlay = document.createElement('div');
+  overlay.className = 'modal';
+  overlay.innerHTML = `<div class="modal-card copy-card" role="dialog" aria-label="Copy text">
+    <div class="copy-head"><h3>📋 Copy ${esc(it.label)}</h3><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <p class="muted small">Only need a few lines? Select them in the box first, then tap Copy. You can also change the text.</p>
+    <textarea data-copy-text rows="9" spellcheck="false" readonly>Getting the text…</textarea>
+    ${it.solution ? '<label class="small copy-sol"><input type="checkbox" data-copy-sol> Add the solution</label>' : ''}
+    <div class="copy-actions">
+      <button class="btn primary" data-copy-plain>Copy</button>
+      <button class="btn" data-copy-ask title="Copies the text with a request to explain it, ready to paste into ChatGPT">Copy + “explain this”</button>
+      <a class="btn" data-chatgpt href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT ↗</a>
+    </div>
+    <p class="small copy-msg" data-copy-msg aria-live="polite"></p>
+  </div>`;
+  document.body.appendChild(overlay);
+  const ta = overlay.querySelector('[data-copy-text]'), msg = overlay.querySelector('[data-copy-msg]');
+  let sel = null; // last selection in the box (the iPad clears it when a button is tapped)
+  const keepSel = () => { if (document.activeElement === ta) sel = ta.selectionEnd > ta.selectionStart ? [ta.selectionStart, ta.selectionEnd] : null; };
+  document.addEventListener('selectionchange', keepSel);
+  ['select', 'keyup', 'pointerup'].forEach((ev) => ta.addEventListener(ev, keepSel));
+  ta.addEventListener('input', () => { sel = null; });
+  const close = () => { overlay.remove(); document.removeEventListener('selectionchange', keepSel); document.removeEventListener('keydown', onKey, true); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+  let base = '', solText = null;
+  try { base = await itemText(doc, it); } catch (e) { base = ''; msg.textContent = `Couldn't read the text: ${e.message}`; }
+  if (!overlay.isConnected) return;
+  ta.value = base || '(No text found on the page for this item.)';
+  ta.readOnly = false;
+  const chosen = () => (sel ? ta.value.slice(sel[0], sel[1]) : ta.value).trim();
+  const done = (ok, what) => {
+    msg.className = `small copy-msg ${ok ? 'ok' : 'bad'}`;
+    msg.textContent = ok ? `✓ Copied${what}. Now paste it in ChatGPT (tap the message box › Paste).`
+      : 'The iPad didn’t allow copying here. Select the text in the box, then tap Copy in the menu that pops up.';
+  };
+  overlay.addEventListener('change', async (e) => {
+    if (!e.target.matches('[data-copy-sol]')) return;
+    if (e.target.checked) {
+      solText ??= joinBookLines(await regionLines(doc, it.solution), false);
+      ta.value = `${base}\n\nSolution:\n${solText}`;
+    } else ta.value = base;
+    sel = null;
+  });
+  overlay.addEventListener('click', async (e) => {
+    if (e.target === overlay || e.target.closest('[data-close]')) return close();
+    const text = chosen();
+    const part = sel ? ' the lines you selected' : '';
+    if (e.target.closest('[data-copy-plain]')) done(await writeClip(text), part);
+    else if (e.target.closest('[data-copy-ask]')) done(await writeClip(askPrompt(text, where)), `${part} with the question`);
+    else if (e.target.closest('[data-chatgpt]')) {
+      // ChatGPT fills the question in from the link where it can; it's copied too, so pasting always works
+      const q = askPrompt(text, where);
+      e.target.closest('[data-chatgpt]').href = `https://chatgpt.com/?q=${encodeURIComponent(q.slice(0, 6000))}`;
+      writeClip(q).then((ok) => done(ok, `${part} with the question`));
+    }
+  });
 }
 
 // Counts reading time while the reader is open and you're active (pauses after 3 idle minutes).

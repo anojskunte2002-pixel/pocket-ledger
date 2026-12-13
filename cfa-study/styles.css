@@ -527,3 +527,17 @@ body.dark .tool.on { background: var(--accent); color: #0b0d1c; border-color: va
 .para-mark span { position: absolute; left: 50%; top: 0; transform: translate(-50%, -3px); width: 16px; height: 16px; border-radius: 50%; background: #3a9a5b; color: #fff; font: 700 10px/16px system-ui, sans-serif; text-align: center; }
 body:not(.tool-on):not(.splitting) .crop.whole-page { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .para-box.moving { transition: none; } }
+
+/* ---------- copy a paragraph's text ---------- */
+.copy-card { width: min(640px, 100%); max-height: calc(100vh - 2rem); overflow: auto; }
+.copy-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.copy-head h3 { margin: 0; }
+.copy-card textarea { width: 100%; box-sizing: border-box; margin-top: .5rem; padding: .7rem .8rem; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: 1rem/1.5 Georgia, 'Times New Roman', serif; resize: vertical; min-height: 9rem; }
+.copy-sol { display: flex; align-items: center; gap: .4rem; margin-top: .5rem; }
+.copy-actions { display: flex; gap: .5rem; margin-top: .8rem; flex-wrap: wrap; }
+.copy-actions a.btn { text-decoration: none; }
+.copy-msg { min-height: 1.2em; margin: .6rem 0 0; }
+.copy-msg.ok { color: #2f8a4f; }
+.copy-msg.bad { color: #b4472f; }
+body.dark .copy-msg.ok { color: #7bd69a; }
+.crop.whole-page { isolation: isolate; }
