@@ -196,6 +196,19 @@ function bindImport() {
   }));
 }
 
+// Reads a picked file. If the iPad can't hand it over (often a file still in iCloud, Drive or OneDrive),
+// tries a second way, then explains what to do instead of showing a bare error.
+async function readFileBytes(file) {
+  try { return new Uint8Array(await file.arrayBuffer()); } catch (e1) {
+    try {
+      return await new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(new Uint8Array(r.result)); r.onerror = () => fail(r.error); r.readAsArrayBuffer(file); });
+    } catch (e2) {
+      const err = new Error(`The iPad wouldn't hand this file over (${(e2 || e1)?.name || 'read error'}). This happens when the file lives in iCloud, Google Drive, OneDrive or another app's folder. In the Files app, long-press the file → Copy, open On My iPad, long-press an empty spot → Paste, then import that copy.`);
+      err.friendly = true; throw err;
+    }
+  }
+}
+
 async function runImport(file) {
   const overlay = document.createElement('div');
   overlay.className = 'modal';
@@ -203,7 +216,7 @@ async function runImport(file) {
   document.body.appendChild(overlay);
   const setP = (p, msg) => { overlay.querySelector('.bar span').style.width = `${Math.round(p * 100)}%`; if (msg) overlay.querySelector('[data-msg]').textContent = msg; };
   try {
-    const raw = new Uint8Array(await file.arrayBuffer());
+    const raw = await readFileBytes(file);
     const pdfBytes = extractPdf(raw);
     setP(0.02, 'Finding learning modules, paragraphs and examples…');
     const doc = await openPdf(pdfBytes);
@@ -224,7 +237,8 @@ async function runImport(file) {
     if (location.hash === `#/s/${first}`) route();
   } catch (e) {
     console.error(e);
-    overlay.querySelector('.modal-card').innerHTML = `<h3>Couldn't import this file</h3><p>${esc(e.message)}</p><button class="btn" data-close>Close</button>`;
+    const detail = e.friendly ? '' : `<p class="muted small">Details for Claude: ${esc(e.name || 'Error')} · step: ${esc(overlay.querySelector('[data-msg]')?.textContent || '')} · ${esc(String(file.size))} bytes · ${esc(file.type || 'no type')}</p>`;
+    overlay.querySelector('.modal-card').innerHTML = `<h3>Couldn't import this file</h3><p>${esc(e.message)}</p>${detail}<button class="btn" data-close>Close</button>`;
     overlay.querySelector('[data-close]').onclick = () => overlay.remove();
   }
 }

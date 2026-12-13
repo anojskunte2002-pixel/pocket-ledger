@@ -1,6 +1,6 @@
 // Keeps the app working with no internet: the app's own files are cached on first visit.
 // Your PDFs and progress are not here; they live in the iPad's storage (IndexedDB).
-const CACHE = 'study-journal-v4';
+const CACHE = 'study-journal-v5';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/app.js', './src/db.js', './src/pdf.js', './src/importer.js', './src/sky.js',
