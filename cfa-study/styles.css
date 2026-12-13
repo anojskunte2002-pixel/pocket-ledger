@@ -541,3 +541,6 @@ body:not(.tool-on):not(.splitting) .crop.whole-page { cursor: pointer; }
 .copy-msg.bad { color: #b4472f; }
 body.dark .copy-msg.ok { color: #7bd69a; }
 .crop.whole-page { isolation: isolate; }
+a.tool, a.mood-btn { text-decoration: none; display: inline-flex; align-items: center; }
+.ai-btn { margin-right: .4rem; }
+@media (max-width: 900px) { .mood-btn-text { display: none; } }

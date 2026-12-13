@@ -33,8 +33,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
+const CHATGPT = 'https://chatgpt.com/';
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13j (copy text)';
+const APP_VERSION = '2026-12-13k (ChatGPT buttons)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -163,6 +164,7 @@ function shell(inner, { crumbs = [], wide = false } = {}) {
       <a class="brand" href="#/"><span class="brand-mark">❦</span><span class="brand-text"> The Study Journal</span></a>
       <nav class="tabs">${[['#/', 'Library', location.hash.length < 3 || location.hash.startsWith('#/s/') || location.hash.startsWith('#/h/')], ['#/today', 'Today', location.hash.startsWith('#/today') || location.hash.startsWith('#/day/')], ['#/calendar', 'Calendar', location.hash.startsWith('#/calendar')], ['#/progress', 'Progress', location.hash === '#/progress'], ['#/settings', 'Settings', location.hash === '#/settings']].map(([h, t, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</nav>
       <a class="mood-btn search-btn ${location.hash.startsWith('#/search') ? 'on' : ''}" href="#/search" aria-label="Search all books" title="Search all books ( / )">⌕<span class="mood-btn-text"> Search</span></a>
+      <a class="mood-btn ai-btn" href="${CHATGPT}" target="_blank" rel="noopener" aria-label="Open ChatGPT" title="Open ChatGPT">💬<span class="mood-btn-text"> ChatGPT</span></a>
       <button class="mood-btn" data-mood-open aria-label="Change background mood">✦<span class="mood-btn-text"> Mood</span></button>
     </header>
     <main class="${wide ? 'wide' : ''}">${crumbHtml}${inner}</main>`;
@@ -573,6 +575,7 @@ async function viewReader(sid, itemId) {
         .map(([t, ic, lb, tip]) => `<button class="tool ${state.tool === t ? 'on' : ''}" data-tool="${t}" title="${tip}" aria-pressed="${state.tool === t}">${ic}<span class="tool-text"> ${lb}</span></button>`).join('')}
       <span class="ink-colors" data-colors></span>
       <span class="ink-gap"></span>
+      <a class="tool ask-tool" data-ask href="${CHATGPT}" target="_blank" rel="noopener" title="Open ChatGPT with this paragraph and a request to explain it">💬<span class="tool-text"> Ask ChatGPT</span></a>
       <button class="tool" data-copy title="Copy this paragraph's text, e.g. to ask ChatGPT about it (C)">📋<span class="tool-text"> Copy</span></button>
       <button class="tool ${state.readView === 'page' ? 'on' : ''}" data-view-toggle aria-pressed="${state.readView === 'page'}" title="${state.readView === 'page' ? 'Showing the whole book page. Tap to see just this paragraph.' : 'Showing just this paragraph. Tap to see the whole book page.'}">📄<span class="tool-text"> Whole page</span></button>
       <button class="tool" data-undo title="Undo (⌘Z)" disabled>↶<span class="tool-text"> Undo</span></button>
@@ -620,12 +623,20 @@ async function viewReader(sid, itemId) {
     if (e.target.closest('[data-undo]')) { await inkUndo(marksRec, inkEnv); inkEnv.onChange(); return; }
     if (e.target.closest('[data-pad-toggle]')) togglePad();
     if (e.target.closest('[data-copy]')) openCopy({ doc, rec, f, it });
+    if (e.target.closest('[data-ask]') && askQ) writeClip(askQ); // copied too, so pasting works if ChatGPT doesn't fill it in
     if (e.target.closest('[data-view-toggle]')) {
       state.readView = state.readView === 'page' ? 'cut' : 'page';
       localStorage.setItem('study-journal-view', state.readView);
       state.lastPage = null; route();
     }
   });
+  // Ask ChatGPT: the link carries this paragraph and the question, ready as soon as the text is read
+  let askQ = '';
+  itemText(doc, it).then((t) => {
+    if (!t || seq !== routeSeq) return;
+    askQ = askPrompt(t, `${rec.title}, LM${f.module.num} ${f.module.title} › ${f.section.title}`);
+    app.querySelector('[data-ask]').href = `${CHATGPT}?q=${encodeURIComponent(askQ.slice(0, 6000))}`;
+  }).catch(() => {});
   const padBox = app.querySelector('[data-pad-box]');
   let unmountPad = null;
   const togglePad = (show = padBox.hidden) => {
@@ -1026,7 +1037,7 @@ async function openCopy({ doc, rec, f, it }) {
     else if (e.target.closest('[data-chatgpt]')) {
       // ChatGPT fills the question in from the link where it can; it's copied too, so pasting always works
       const q = askPrompt(text, where);
-      e.target.closest('[data-chatgpt]').href = `https://chatgpt.com/?q=${encodeURIComponent(q.slice(0, 6000))}`;
+      e.target.closest('[data-chatgpt]').href = `${CHATGPT}?q=${encodeURIComponent(q.slice(0, 6000))}`;
       writeClip(q).then((ok) => done(ok, `${part} with the question`));
     }
   });

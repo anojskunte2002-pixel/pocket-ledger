@@ -34,6 +34,7 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | a-Shell starts the server by itself when opened (via `~/Documents/.profile`) | Done |
 | Pen (4 colours), eraser, undo, and a lined writing space under each item | Done |
 | Whole-page reading: the real book page with a box round the paragraph; the box moves on as you tick items off | Done |
+| ChatGPT buttons: open ChatGPT from any screen, or with the current paragraph and an "explain this" question |  Done |
 | Copy a paragraph's text (all or chosen lines, optionally with the solution or an "explain this" question) to paste into ChatGPT | Done |
 
 ## Use it on the iPad
@@ -62,6 +63,7 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Library →** subject **→** module: every item has a checkbox. Tap the box to tick without reading, or tap the row to open it in the reader.
 - **In the reader:**
   - You see the whole book page, with a blue box round the paragraph you're on. *Mark done & next* (or Space) ticks it and the box moves down to the next one. Paragraphs you've finished get a green ✓ in the margin; grey bars are ones still to do. Tap any paragraph on the page to jump the box there.
+  - **💬 Ask ChatGPT** opens ChatGPT with this paragraph and a request to explain it (also copied, so you can paste if the question isn't filled in). The **💬 ChatGPT** button at the top of every screen just opens ChatGPT. ChatGPT can't be shown inside the app itself, because chatgpt.com doesn't let other sites embed it.
   - **📋 Copy** (or **C**) shows the paragraph's text. Tap *Copy*, or select a few lines first to copy only those. *Copy + "explain this"* adds a request to explain it simply, ready to paste into ChatGPT. *Open ChatGPT* copies the same and opens ChatGPT; if the question isn't already filled in there, just paste. For practice questions, tick *Add the solution* to include it.
   - **📄 Whole page** in the tool bar switches to the older view that shows just the paragraph, cut out of the page. Tap it again to go back. The app remembers your choice.
   - **Space** or *Mark done & next* ticks the item and moves to the next unticked one.
