@@ -4,6 +4,7 @@ import { importBook } from './importer.js';
 import { MOODS, moodById, startSky, drawThumb } from './sky.js';
 import { applyOp, applyOps, recount } from './edit.js';
 import { exportForNotion } from './export.js';
+import { buildProgress, bindProgress } from './progress.js';
 
 // ---------- state ----------
 const state = {
@@ -24,7 +25,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13 (moods, edit mode, Notion export)';
+const APP_VERSION = '2026-12-13b (Progress tab)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -122,6 +123,7 @@ const routes = [
   [/^#\/r\/([^/]+)\/(.+)$/, viewReader],
   [/^#\/h\/([^/]+)\/([^/]+)$/, viewHighlights],
   [/^#\/settings$/, viewSettings],
+  [/^#\/progress$/, viewProgress],
   [/^#\/today$/, () => viewDay(today())],
   [/^#\/today\/([^/]+)\/([^/]+)$/, (sid, mid) => viewDay(today(), sid, mid)],
   [/^#\/day\/(\d{4}-\d{2}-\d{2})$/, (d) => viewDay(d)],
@@ -147,7 +149,7 @@ function shell(inner, { crumbs = [], wide = false } = {}) {
   const crumbHtml = crumbs.length ? `<nav class="crumbs" aria-label="Breadcrumb">${crumbs.map(([t, href]) => href ? `<a href="${href}">${esc(t)}</a>` : `<span>${esc(t)}</span>`).join('<i>/</i>')}</nav>` : '';
   return `<header class="topbar">
       <a class="brand" href="#/"><span class="brand-mark">❦</span><span class="brand-text"> The Study Journal</span></a>
-      <nav class="tabs">${[['#/', 'Library', location.hash.length < 3 || location.hash.startsWith('#/s/') || location.hash.startsWith('#/h/')], ['#/today', 'Today', location.hash.startsWith('#/today') || location.hash.startsWith('#/day/')], ['#/calendar', 'Calendar', location.hash.startsWith('#/calendar')], ['#/settings', 'Settings', location.hash === '#/settings']].map(([h, t, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</nav>
+      <nav class="tabs">${[['#/', 'Library', location.hash.length < 3 || location.hash.startsWith('#/s/') || location.hash.startsWith('#/h/')], ['#/today', 'Today', location.hash.startsWith('#/today') || location.hash.startsWith('#/day/')], ['#/calendar', 'Calendar', location.hash.startsWith('#/calendar')], ['#/progress', 'Progress', location.hash === '#/progress'], ['#/settings', 'Settings', location.hash === '#/settings']].map(([h, t, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</nav>
       <button class="mood-btn" data-mood-open aria-label="Change background mood">✦<span class="mood-btn-text"> Mood</span></button>
     </header>
     <main class="${wide ? 'wide' : ''}">${crumbHtml}${inner}</main>`;
@@ -722,11 +724,11 @@ async function viewSettings() {
       <button class="btn primary" data-backup>Save backup file</button>
       <label class="btn file-btn">Restore from backup<input type="file" accept=".json,application/json" hidden data-restore></label>
     </section>
-    <section class="card"><h3>Notion</h3>
-      <p class="muted small">Makes 4 small files for your own Notion: <b>Study log</b> (one row per day: reading, video and practice minutes, items ticked, questions, note), <b>Checklist</b> (every paragraph, example and question with Done yes/no), <b>Modules</b> (progress per module) and <b>Videos</b>. Nothing is sent anywhere; you choose where the files go.</p>
-      <button class="btn primary" data-notion>Export for Notion</button>
-      <details class="how"><summary class="small">How to put them in Notion</summary><ol class="small">
-        <li>Tap <b>Export for Notion</b> → <b>Save to Files</b> (or pick the Notion app if it's listed).</li>
+    <section class="card"><h3>Export (CSV)</h3>
+      <p class="muted small">Makes 4 spreadsheet files (open in Numbers, Excel or Notion): <b>Study log</b> (one row per day: reading, video and practice minutes, items ticked, questions, note), <b>Checklist</b> (every paragraph, example and question with Done yes/no), <b>Modules</b> (progress per module) and <b>Videos</b>. Nothing is sent anywhere; you choose where the files go.</p>
+      <button class="btn primary" data-notion>Export (CSV)</button>
+      <details class="how"><summary class="small">If you ever want them in Notion</summary><ol class="small">
+        <li>Tap <b>Export (CSV)</b> → <b>Save to Files</b> (or pick the Notion app if it's listed).</li>
         <li>In Notion (app or notion.so), open the page you want them in → <b>⋯ → Import → CSV</b> → pick <b>Study log.csv</b>. It becomes a table.</li>
         <li>In that table tap <b>+ Add view → Calendar</b>, and choose <b>Date</b>. Now each day shows your study time on a calendar.</li>
         <li>Import <b>Checklist.csv</b>, <b>Modules.csv</b> and <b>Videos.csv</b> the same way. In Checklist, change the <b>Done</b> column's type to <b>Checkbox</b>.</li>
@@ -1076,6 +1078,15 @@ function openMoodSheet() {
   overlay.addEventListener('click', (e) => { if (e.target === overlay || e.target.closest('[data-close]')) close(); });
 }
 document.addEventListener('click', (e) => { if (e.target.closest('[data-mood-open]')) openMoodSheet(); });
+
+// ---------- progress ----------
+async function viewProgress() {
+  const model = await buildProgress({ state, db, esc, fmtMin, totalsFrom, LEVEL2_SUBJECTS, today, localDay, shiftDay });
+  app.innerHTML = shell(model.html, { wide: true });
+  const still = look.motion === 'still' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const cleanup = bindProgress(app, model, { db, still, rerender: () => route() });
+  leaveView = cleanup;
+}
 
 // ---------- start ----------
 (async function main() {

@@ -14,6 +14,9 @@ def self_update():
     if not zips:
         return
     newest = zips[-1]
+    app_js = os.path.join(HERE, 'app.js')
+    if os.path.exists(app_js) and os.path.getmtime(newest) < os.path.getmtime(app_js):
+        return  # this zip is older than the app already here: never go backwards
     stamp_file = os.path.join(HERE, '.installed.json')
     stamp = {'zip': os.path.basename(newest), 'mtime': os.path.getmtime(newest), 'size': os.path.getsize(newest)}
     try:
