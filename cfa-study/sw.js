@@ -1,6 +1,6 @@
 // Keeps the app working with no internet: the app's own files are cached on first visit.
 // Your PDFs and progress are not here; they live in the iPad's storage (IndexedDB).
-const CACHE = 'study-journal-v7';
+const CACHE = 'study-journal-v8';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/app.js', './src/db.js', './src/pdf.js', './src/importer.js', './src/sky.js', './src/edit.js', './src/export.js', './src/progress.js',
@@ -15,7 +15,8 @@ self.addEventListener('activate', (e) => {
 });
 // Network first (so updates arrive when online), cache as fallback when offline.
 self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.includes('/_books')) return; // books come live from a-Shell, never from the cache
   e.respondWith(
     fetch(e.request).then((res) => {
       const copy = res.clone();

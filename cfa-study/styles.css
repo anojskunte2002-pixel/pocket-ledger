@@ -440,3 +440,10 @@ body.dark input[type=date] { background: rgba(255,255,255,.07); color: var(--ink
   .pg-big { font-size: 2.8rem; }
   .pg-heat { grid-template-columns: 1.8rem repeat(19, minmax(0, 1fr)); gap: 2px; }
 }
+.ashell-books { margin: .8rem auto 1rem; text-align: left; max-width: 620px; }
+.ab-list { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gap: .4rem; }
+.ab-list li { display: flex; align-items: center; gap: .6rem; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 10px; background: var(--card-2); }
+.ab-list b { word-break: break-all; }
+.ab-done { color: var(--done); white-space: nowrap; }
+.ashell-books code { background: var(--card-2); border: 1px solid var(--line); border-radius: 6px; padding: 0 .3rem; }
+.import-row .ashell-books { margin-left: 0; }

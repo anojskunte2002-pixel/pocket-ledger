@@ -25,7 +25,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13b (Progress tab)';
+const APP_VERSION = '2026-12-13c (import from a-Shell folder)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -200,20 +200,57 @@ async function viewHome() {
     </section>
     ${cont}
     <h2 class="section-title">Subjects</h2>
-    ${subs.length ? `<div class="grid">${cards}</div>` : `<div class="empty card"><h3>Import your first book</h3><p class="muted">Pick a CFA curriculum PDF, or a CollaNote <b>.cnote</b> export, from the Files app. It stays on this iPad.</p>${importButton()}</div>`}
+    ${subs.length ? `<div class="grid">${cards}</div>` : `<div class="empty card"><h3>Import your first book</h3><p class="muted">Put your CFA PDFs or CollaNote <b>.cnote</b> exports in <b>On My iPad › a-Shell</b> once. They show up below with an Import button. Everything stays on this iPad.</p>${importButton()}</div>`}
     ${subs.length ? `<div class="import-row">${importButton('Import another book')}</div>` : ''}
   `);
   bindImport();
 }
 
 function importButton(label = 'Import a book') {
-  return `<label class="btn primary file-btn">${esc(label)}<input type="file" hidden data-import></label>`;
+  return `<div class="ashell-books" data-ashell-books></div>
+    <label class="btn file-btn">${esc(label)} from Files…<input type="file" hidden data-import></label>`;
+}
+
+// Books sitting in a-Shell's folder, offered by serve.py. This avoids the iPad's file picker entirely.
+async function aShellBooks() {
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 2500);
+    const r = await fetch('./_books', { cache: 'no-store', signal: ctl.signal });
+    clearTimeout(t);
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return null;
+    const list = await r.json();
+    return Array.isArray(list) ? list : null;
+  } catch { return null; }
+}
+async function fillAShellBooks() {
+  const boxes = [...app.querySelectorAll('[data-ashell-books]')];
+  if (!boxes.length) return;
+  const list = await aShellBooks();
+  const have = new Set((await db.all('books')).map((b) => b.title));
+  const html = list == null
+    ? `<p class="muted small">To import, start a-Shell and run <code>python3 study-journal/serve.py</code>, then come back here. Books you put in <b>On My iPad › a-Shell</b> appear in this list.</p>`
+    : !list.length
+      ? `<p class="muted small">No books in a-Shell's folder yet. In the Files app, select your <b>.cnote</b> or PDF files → <b>Move</b> (or Copy) → <b>On My iPad › a-Shell</b>. They'll show up here.</p>`
+      : `<div class="eyebrow">Books in a-Shell's folder</div><ul class="ab-list">${list.map((b) => `<li><span class="grow"><b>${esc(b.name)}</b> <span class="muted small">${(b.size / 1048576).toFixed(1)} MB</span></span>
+          ${have.has(b.name) ? '<span class="small ab-done">✓ imported</span>' : ''}<button class="btn small ${have.has(b.name) ? '' : 'primary'}" data-ab="${esc(b.path)}" data-ab-name="${esc(b.name)}">${have.has(b.name) ? 'Import again' : 'Import'}</button></li>`).join('')}</ul>`;
+  for (const box of boxes) {
+    box.innerHTML = html;
+    box.querySelectorAll('[data-ab]').forEach((btn) => btn.addEventListener('click', () => runImport({
+      name: btn.dataset.abName,
+      read: async () => {
+        const r = await fetch(`./_books/${btn.dataset.ab.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' });
+        if (!r.ok) throw new Error('a-Shell could not hand over this file. Is a-Shell still running?');
+        return new Uint8Array(await r.arrayBuffer());
+      },
+    })));
+  }
 }
 
 function bindImport() {
+  fillAShellBooks();
   app.querySelectorAll('[data-import]').forEach((inp) => inp.addEventListener('change', async () => {
     const file = inp.files[0];
-    if (file) await runImport(file);
+    if (file) await runImport({ name: file.name, read: () => readFileBytes(file), file });
     inp.value = '';
   }));
 }
@@ -225,20 +262,21 @@ async function readFileBytes(file) {
     try {
       return await new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(new Uint8Array(r.result)); r.onerror = () => fail(r.error); r.readAsArrayBuffer(file); });
     } catch (e2) {
-      const err = new Error(`The iPad wouldn't hand this file over (${(e2 || e1)?.name || 'read error'}). This happens when the file lives in iCloud, Google Drive, OneDrive or another app's folder. In the Files app, long-press the file → Copy, open On My iPad, long-press an empty spot → Paste, then import that copy.`);
+      const err = new Error(`The iPad wouldn't hand this file over (${(e2 || e1)?.name || 'read error'}). Use the a-Shell way instead: in the Files app move or copy the file into On My iPad › a-Shell (once), keep a-Shell running, and it appears in the list above the button with its own Import button.`);
       err.friendly = true; throw err;
     }
   }
 }
 
-async function runImport(file) {
+async function runImport(src) {
+  const file = src.file || { name: src.name, size: '', type: '' };
   const overlay = document.createElement('div');
   overlay.className = 'modal';
   overlay.innerHTML = `<div class="modal-card"><h3>Importing ${esc(file.name)}</h3><p class="muted small" data-msg>Reading the file…</p>${bar(0, 1)}</div>`;
   document.body.appendChild(overlay);
   const setP = (p, msg) => { overlay.querySelector('.bar span').style.width = `${Math.round(p * 100)}%`; if (msg) overlay.querySelector('[data-msg]').textContent = msg; };
   try {
-    const raw = await readFileBytes(file);
+    const raw = await src.read();
     const pdfBytes = extractPdf(raw);
     setP(0.02, 'Finding learning modules, paragraphs and examples…');
     const doc = await openPdf(pdfBytes);

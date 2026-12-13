@@ -27,6 +27,7 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Export (CSV): Study log, Checklist, Modules, Videos (Numbers / Excel / Notion) | Done |
 | Edit mode (join / split items; kept after re-import; undo) | Done |
 | One-step updates in a-Shell (`serve.py` installs a newer zip by itself) | Done |
+| Import from a-Shell's folder (no iPad file picker) | Done |
 
 ## Use it on the iPad
 
@@ -65,6 +66,7 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Edit splits** (module page): *Join ↓* merges an item with the one below. To split, open the item, tap *✂ Split*, then tap the line where the new item starts. *Undo last edit* is on the module page.
 - **Progress:** pick your exam date and revision weeks. It shows days left, whether your last-7-day pace finishes reading in time, a progress-vs-plan chart, hours per week, all 10 subjects, when you study best, accuracy and reading speed. Tap or hover any chart for details.
 - **Settings → Export (CSV):** four spreadsheet files (Numbers, Excel or Notion).
+- **Importing on the iPad:** the iPad's file picker often refuses files from iCloud or other apps. Instead, move the `.pdf` / `.cnote` files into *On My iPad › a-Shell* (or a folder inside it, e.g. `a-Shell/books`). While `serve.py` is running, the app lists them with an **Import** button. `serve.py` only hands out `.pdf` and `.cnote` files from there.
 - **Updating in a-Shell:** save the new `study-journal-ipad.zip` into a-Shell's folder (choose *Replace*), run `python3 study-journal/serve.py`, then open the app once.
 - **Settings → Save backup file** about once a week. Keep the file in iCloud Drive. *Restore* brings everything back on a new iPad.
 

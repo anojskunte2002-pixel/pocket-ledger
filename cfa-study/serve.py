@@ -1,6 +1,7 @@
 # Runs The Study Journal on this iPad, with no internet: in a-Shell type   python3 serve.py
 # then open http://localhost:8000 in Safari. Always use port 8000: your data belongs to that address.
-import http.server, os, sys
+import http.server, json, os, sys
+from urllib.parse import unquote, urlparse
 
 PORT = 8000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,7 +43,55 @@ except Exception as e:
     print('Could not install the update zip:', e, flush=True)
 os.chdir(HERE)
 
+# Books: any .pdf or .cnote in a-Shell's folder (or one folder down, e.g. a-Shell/books) is offered to the app,
+# so it never needs the iPad's file picker. Only those files can be fetched; nothing else outside the app folder.
+BOOK_EXT = ('.pdf', '.cnote')
+def book_files():
+    parent = os.path.dirname(HERE)
+    out = []
+    for root, dirs, files in os.walk(parent):
+        rel = os.path.relpath(root, parent)
+        depth = 0 if rel == '.' else rel.count(os.sep) + 1
+        dirs[:] = [d for d in dirs if not d.startswith('.') and os.path.join(root, d) != HERE and depth < 1]
+        for f in files:
+            if f.lower().endswith(BOOK_EXT) and not f.startswith('.'):
+                p = os.path.join(root, f)
+                try:
+                    out.append({'name': f, 'path': os.path.relpath(p, parent).replace(os.sep, '/'), 'size': os.path.getsize(p), 'mtime': os.path.getmtime(p)})
+                except OSError:
+                    pass
+    return sorted(out, key=lambda b: b['name'].lower())
+
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == '/_books':
+            body = json.dumps(book_files()).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.startswith('/_books/'):
+            rel = unquote(path[len('/_books/'):])
+            if rel not in {b['path'] for b in book_files()}:
+                self.send_error(404)
+                return
+            full = os.path.join(os.path.dirname(HERE), rel)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(os.path.getsize(full)))
+            self.end_headers()
+            with open(full, 'rb') as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            return
+        super().do_GET()
+
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
         '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
         '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json'}
