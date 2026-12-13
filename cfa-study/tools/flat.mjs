@@ -9,7 +9,7 @@ rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true 
 const files = ['index.html', 'styles.css', 'manifest.webmanifest', 'sw.js', 'README.md',
   'src/app.js', 'src/db.js', 'src/pdf.js', 'src/importer.js', 'src/sky.js',
   'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/fflate.js', 'vendor/LICENSE-fflate.txt', 'vendor/LICENSE-pdfjs.txt',
-  'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'serve.py', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 const text = /\.(html|css|js|mjs|webmanifest)$/;
 for (const f of files) {
   const dest = join(out, basename(f));

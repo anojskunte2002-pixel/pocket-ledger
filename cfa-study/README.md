@@ -38,6 +38,14 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 5. Tap **Share → Add to Home Screen**. From now on, open the app from that icon. Home-screen apps keep their storage much more reliably than ordinary Safari tabs.
 6. Tap **Import a book** and pick the PDF or `.cnote` from Files. A 380-page book takes a few seconds.
 
+### Or run it on the iPad itself with a-Shell (no website)
+
+1. Put `study-journal-ipad.zip` (made by `node tools/flat.mjs`) in *Files → On My iPad → a-Shell* and tap it to unzip.
+2. In a-Shell: `cd study-journal` then `python3 serve.py`.
+3. In Safari open `http://localhost:8000`, then *Share → Add to Home Screen*.
+4. After that first visit the Home Screen app opens without a-Shell. Run a-Shell again only to install an update.
+   Always use port 8000: your data belongs to that address.
+
 ## Daily use
 
 - **Library →** subject **→** module: every item has a checkbox. Tap the box to tick without reading, or tap the row to open it in the reader.
