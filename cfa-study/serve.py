@@ -36,16 +36,39 @@ def self_update():
     with open(stamp_file, 'w') as f:
         json.dump(stamp, f)
     print(f'Updated the app from {os.path.basename(newest)}.', flush=True)
+    return True
 
+updated = False
 try:
-    self_update()
+    updated = self_update()
 except Exception as e:
     print('Could not install the update zip:', e, flush=True)
+if updated:
+    # The zip may hold a newer serve.py: run that one now instead of carrying on with this old code.
+    import runpy
+    runpy.run_path(os.path.join(HERE, 'serve.py'), run_name='__main__')
+    sys.exit(0)
 os.chdir(HERE)
 
 # Books: any .pdf or .cnote in a-Shell's folder (or one folder down, e.g. a-Shell/books) is offered to the app,
 # so it never needs the iPad's file picker. Only those files can be fetched; nothing else outside the app folder.
 BOOK_EXT = ('.pdf', '.cnote')
+SKIP_EXT = ('.zip', '.py', '.json', '.txt', '.md', '.html', '.js', '.css', '.png', '.jpg', '.jpeg', '.heic', '.gif', '.mp3', '.mp4', '.mov', '.m4a')
+def looks_like_book(path, name):
+    # The Files app often hides or drops the extension, so also look at the first bytes:
+    # %PDF is a PDF, PK is a zip (a .cnote is a zip with the PDF inside).
+    low = name.lower()
+    if low.endswith(BOOK_EXT):
+        return True
+    if low.endswith(SKIP_EXT):
+        return False
+    try:
+        with open(path, 'rb') as fh:
+            head = fh.read(4)
+    except OSError:
+        return False
+    return head.startswith(b'%PDF') or head == b'PK\x03\x04'
+
 def book_files():
     parent = os.path.dirname(HERE)
     out = []
@@ -54,12 +77,13 @@ def book_files():
         depth = 0 if rel == '.' else rel.count(os.sep) + 1
         dirs[:] = [d for d in dirs if not d.startswith('.') and os.path.join(root, d) != HERE and depth < 1]
         for f in files:
-            if f.lower().endswith(BOOK_EXT) and not f.startswith('.'):
-                p = os.path.join(root, f)
-                try:
-                    out.append({'name': f, 'path': os.path.relpath(p, parent).replace(os.sep, '/'), 'size': os.path.getsize(p), 'mtime': os.path.getmtime(p)})
-                except OSError:
-                    pass
+            p = os.path.join(root, f)
+            if f.startswith('.') or not looks_like_book(p, f):
+                continue
+            try:
+                out.append({'name': f, 'path': os.path.relpath(p, parent).replace(os.sep, '/'), 'size': os.path.getsize(p), 'mtime': os.path.getmtime(p)})
+            except OSError:
+                pass
     return sorted(out, key=lambda b: b['name'].lower())
 
 class Handler(http.server.SimpleHTTPRequestHandler):

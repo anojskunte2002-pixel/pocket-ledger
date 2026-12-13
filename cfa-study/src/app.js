@@ -25,7 +25,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13c (import from a-Shell folder)';
+const APP_VERSION = '2026-12-13d (a-Shell import, finds books without .cnote)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -227,24 +227,32 @@ async function fillAShellBooks() {
   if (!boxes.length) return;
   const list = await aShellBooks();
   const have = new Set((await db.all('books')).map((b) => b.title));
+  const again = '<button class="btn small" data-ab-again>Check again</button>';
   const html = list == null
-    ? `<p class="muted small">To import, start a-Shell and run <code>python3 study-journal/serve.py</code>, then come back here. Books you put in <b>On My iPad › a-Shell</b> appear in this list.</p>`
+    ? `<p class="muted small"><b>a-Shell isn't answering.</b> The iPad pauses a-Shell soon after you leave it. Open a-Shell, run <code>python3 ~/Documents/study-journal/serve.py</code>, then come straight back here. This list refreshes by itself. ${again}</p>`
     : !list.length
-      ? `<p class="muted small">No books in a-Shell's folder yet. In the Files app, select your <b>.cnote</b> or PDF files → <b>Move</b> (or Copy) → <b>On My iPad › a-Shell</b>. They'll show up here.</p>`
+      ? `<p class="muted small">No books in a-Shell's folder yet. In the Files app, select your <b>.cnote</b> or PDF files → <b>Move</b> (or Copy) → <b>On My iPad › a-Shell</b>. ${again}</p>`
       : `<div class="eyebrow">Books in a-Shell's folder</div><ul class="ab-list">${list.map((b) => `<li><span class="grow"><b>${esc(b.name)}</b> <span class="muted small">${(b.size / 1048576).toFixed(1)} MB</span></span>
           ${have.has(b.name) ? '<span class="small ab-done">✓ imported</span>' : ''}<button class="btn small ${have.has(b.name) ? '' : 'primary'}" data-ab="${esc(b.path)}" data-ab-name="${esc(b.name)}">${have.has(b.name) ? 'Import again' : 'Import'}</button></li>`).join('')}</ul>`;
   for (const box of boxes) {
+    if (!box.isConnected) continue;
     box.innerHTML = html;
+    box.querySelector('[data-ab-again]')?.addEventListener('click', (e) => { e.target.textContent = 'Checking…'; fillAShellBooks(); });
     box.querySelectorAll('[data-ab]').forEach((btn) => btn.addEventListener('click', () => runImport({
       name: btn.dataset.abName,
       read: async () => {
-        const r = await fetch(`./_books/${btn.dataset.ab.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' });
-        if (!r.ok) throw new Error('a-Shell could not hand over this file. Is a-Shell still running?');
+        let r;
+        try { r = await fetch(`./_books/${btn.dataset.ab.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' }); } catch { r = { ok: false }; }
+        if (!r.ok) throw Object.assign(new Error('a-Shell could not hand over this file. Open a-Shell, run python3 ~/Documents/study-journal/serve.py, come straight back and tap Import again.'), { friendly: true });
         return new Uint8Array(await r.arrayBuffer());
       },
     })));
   }
 }
+
+// Coming back from a-Shell to the app: look for books again.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') fillAShellBooks(); });
+window.addEventListener('pageshow', () => fillAShellBooks());
 
 function bindImport() {
   fillAShellBooks();
