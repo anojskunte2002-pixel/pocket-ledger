@@ -516,3 +516,14 @@ body[data-tool="pen"] .pad { cursor: crosshair; } body[data-tool="eraser"] .pad 
 body.dark .ink-bar { background: rgba(6, 8, 20, .62); }
 body.dark .tool.on { background: var(--accent); color: #0b0d1c; border-color: var(--accent); }
 @media (max-width: 700px) { .ink-bar .tool-text { display: none; } }
+
+/* ---------- whole-page reading: the book page with a box round the paragraph ---------- */
+.page-crops.whole { gap: 1.4rem; }
+.crop canvas.page-canvas { right: auto; bottom: auto; }
+.para-box { position: absolute; border: 2.5px solid #2f6fdb; border-radius: 8px; box-shadow: 0 0 0 3px rgba(47, 111, 219, .12); box-sizing: border-box; pointer-events: none; z-index: 2; }
+.para-box.moving { transition: left .38s ease, top .38s ease, width .38s ease, height .38s ease; }
+.para-mark { position: absolute; width: 3px; border-radius: 2px; background: rgba(120, 110, 100, .2); pointer-events: none; z-index: 2; }
+.para-mark.done { background: #3a9a5b; }
+.para-mark span { position: absolute; left: 50%; top: 0; transform: translate(-50%, -3px); width: 16px; height: 16px; border-radius: 50%; background: #3a9a5b; color: #fff; font: 700 10px/16px system-ui, sans-serif; text-align: center; }
+body:not(.tool-on):not(.splitting) .crop.whole-page { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { .para-box.moving { transition: none; } }

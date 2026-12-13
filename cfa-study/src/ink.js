@@ -11,24 +11,27 @@ const PAD_PEN_W = 3.2;      // pad units
 const PAD_START_H = 520, PAD_GROW = 420;
 
 const painters = new WeakMap();   // record → Set of repaint functions (one per cut-out, plus the pad)
-const undoStacks = new WeakMap(); // record → [snapshots]
+const undoStacks = new WeakMap(); // record → [steps]; a step is [[record, snapshot], …] (the eraser can touch several paragraphs' marks)
 const repaintAll = (rec) => { for (const p of painters.get(rec) || []) p(); };
 const addPainter = (rec, fn) => { if (!painters.has(rec)) painters.set(rec, new Set()); painters.get(rec).add(fn); };
 const snapshot = (rec) => JSON.stringify({ marks: rec.marks, ink: rec.ink || [], pad: rec.pad || null });
-function remember(rec) {
+function pushStep(rec, step) {
   if (!undoStacks.has(rec)) undoStacks.set(rec, []);
   const s = undoStacks.get(rec);
-  s.push(snapshot(rec));
+  s.push(step);
   if (s.length > 60) s.shift();
 }
+const remember = (rec) => pushStep(rec, [[rec, snapshot(rec)]]);
 export const canUndo = (rec) => (undoStacks.get(rec) || []).length > 0;
 export async function undo(rec, env) {
   const s = undoStacks.get(rec);
   if (!s?.length) return false;
-  const prev = JSON.parse(s.pop());
-  rec.marks = prev.marks; rec.ink = prev.ink; rec.pad = prev.pad;
-  repaintAll(rec);
-  await env.save(rec);
+  for (const [r, snap] of s.pop()) {
+    const prev = JSON.parse(snap);
+    r.marks = prev.marks; r.ink = prev.ink; r.pad = prev.pad;
+    repaintAll(r);
+    await env.save(r);
+  }
   return true;
 }
 export const hasInk = (rec) => !!(rec && (rec.marks?.length || rec.ink?.length || rec.pad?.strokes?.length));
@@ -75,20 +78,21 @@ function holdTouches(el, env, active) {
 // ---------- on the page ----------
 export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
   const { reg, x0, scale, cssScale, boxes, rec } = ctx;
-  rec.ink ||= [];
+  const all = [rec, ...(ctx.others || [])]; // others: the other paragraphs on this page (whole-page view)
+  for (const r of all) { r.ink ||= []; r.marks ||= []; }
   const gh = hlCanvas.getContext('2d'), gi = inkCanvas.getContext('2d');
   const map = ([x, y]) => [(x - x0) * scale, (y - reg.y0) * scale];
   let live = null, preview = null;
   const paint = () => {
     gh.clearRect(0, 0, hlCanvas.width, hlCanvas.height);
-    for (const m of [...rec.marks.filter((m) => m.page === reg.page), ...(preview || [])]) {
+    for (const m of [...all.flatMap((r) => r.marks.filter((m) => m.page === reg.page)), ...(preview || [])]) {
       gh.fillStyle = HL_COLORS[m.color] || HL_COLORS.yellow;
       gh.fillRect((m.x0 - x0) * scale, (m.y0 - reg.y0) * scale, (m.x1 - m.x0) * scale, (m.y1 - m.y0) * scale);
     }
     gi.clearRect(0, 0, inkCanvas.width, inkCanvas.height);
-    for (const s of [...rec.ink.filter((s) => s.page === reg.page), ...(live ? [live] : [])]) stroke(gi, s.pts, map, s.w * scale, PEN_COLORS[s.color] || PEN_COLORS.ink);
+    for (const s of [...all.flatMap((r) => r.ink.filter((s) => s.page === reg.page)), ...(live ? [live] : [])]) stroke(gi, s.pts, map, s.w * scale, PEN_COLORS[s.color] || PEN_COLORS.ink);
   };
-  addPainter(rec, paint);
+  for (const r of all) addPainter(r, paint);
   paint();
   const toPage = (e) => { const r = wrap.getBoundingClientRect(); return { x: x0 + (e.clientX - r.left) / cssScale, y: reg.y0 + (e.clientY - r.top) / cssScale, page: reg.page }; };
   wrap._toPage = toPage;
@@ -109,12 +113,18 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
     }
     return out;
   };
-  const erase = (p) => {
-    const r = 7 / cssScale + 3;
-    const ink = rec.ink.filter((s) => !(s.page === reg.page && near(s.pts, p.x, p.y, r)));
-    const marks = rec.marks.filter((m) => !(m.page === reg.page && p.y >= m.y0 - 2 && p.y <= m.y1 + 2 && p.x >= m.x0 - 2 && p.x <= m.x1 + 2));
-    if (ink.length === rec.ink.length && marks.length === rec.marks.length) return false;
-    rec.ink = ink; rec.marks = marks; return true;
+  // Rubs out pen marks and highlights under the eraser, whichever paragraph on the page they belong to.
+  const erase = (p, act) => {
+    const rad = 7 / cssScale + 3;
+    let hit = false;
+    for (const r of all) {
+      const ink = r.ink.filter((s) => !(s.page === reg.page && near(s.pts, p.x, p.y, rad)));
+      const marks = r.marks.filter((m) => !(m.page === reg.page && p.y >= m.y0 - 2 && p.y <= m.y1 + 2 && p.x >= m.x0 - 2 && p.x <= m.x1 + 2));
+      if (ink.length === r.ink.length && marks.length === r.marks.length) continue;
+      if (!act.before.has(r)) act.before.set(r, snapshot(r));
+      r.ink = ink; r.marks = marks; hit = true;
+    }
+    return hit;
   };
   let act = null; // { tool, … }
   holdTouches(wrap, env, () => env.state.tool !== 'none' && !env.state.sawPencil);
@@ -132,8 +142,8 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
       live = { page: reg.page, color: env.state.penColor, w: PAGE_PEN_W, pts: [[+p.x.toFixed(1), +p.y.toFixed(1)]] };
       act = { tool };
     } else {
-      act = { tool, before: snapshot(rec), changed: false, last: [p.x, p.y] };
-      if (erase(p)) { act.changed = true; repaintAll(rec); }
+      act = { tool, before: new Map(), last: [p.x, p.y] };
+      if (erase(p, act)) paint();
     }
     e.preventDefault();
     capture(wrap, e);
@@ -151,9 +161,9 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
     } else {
       const p = toPage(e);
       let hit = false;
-      for (const [x, y] of along(act.last, [p.x, p.y], 3)) hit = erase({ x, y }) || hit;
+      for (const [x, y] of along(act.last, [p.x, p.y], 3)) hit = erase({ x, y }, act) || hit;
       act.last = [p.x, p.y];
-      if (hit) { act.changed = true; repaintAll(rec); }
+      if (hit) paint();
     }
   });
   const finish = async () => {
@@ -166,14 +176,17 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
       preview = null;
     } else if (a.tool === 'pen') {
       remember(rec); rec.ink.push(live); live = null; changed = true;
-    } else if (a.changed) {
-      undoStacks.get(rec)?.push(a.before) ?? undoStacks.set(rec, [a.before]); changed = true;
+    } else if (a.before.size) {
+      pushStep(rec, [...a.before]);
+      for (const r of a.before.keys()) { if (r !== rec) await env.save(r); repaintAll(r); }
+      changed = a.before.has(rec);
+      if (!changed) env.onChange?.();
     }
     paint();
     if (changed) { await env.save(rec); env.onChange?.(); }
   };
   wrap.addEventListener('pointerup', finish);
-  wrap.addEventListener('pointercancel', () => { act = null; live = null; preview = null; paint(); });
+  wrap.addEventListener('pointercancel', () => { if (act?.tool === 'eraser') return finish(); act = null; live = null; preview = null; paint(); });
 }
 
 // ---------- the writing space ----------
@@ -225,7 +238,7 @@ export function mountPad(box, rec, env) {
     if (!act) return;
     const a = act; act = null;
     if (a.tool === 'pen') { remember(rec); rec.pad.strokes.push(live); live = null; }
-    else if (a.changed) { if (!undoStacks.has(rec)) undoStacks.set(rec, []); undoStacks.get(rec).push(a.before); }
+    else if (a.changed) pushStep(rec, [[rec, a.before]]);
     else return;
     // Writing near the bottom? Add room automatically.
     const lowest = Math.max(0, ...rec.pad.strokes.flatMap((s) => s.pts.map((q) => q[1])));

@@ -19,6 +19,8 @@ const state = {
   sawPencil: false,      // once Apple Pencil is used, fingers only scroll (palm rejection)
   editMode: false,       // module page: show Join buttons; reader: show Split
   splitItem: null,       // reader: the item being split
+  readView: localStorage.getItem('study-journal-view') === 'cut' ? 'cut' : 'page', // reader: whole page with a box, or cut-outs
+  lastPage: null,        // whole-page view: where the page and box were, so the next paragraph opens in place
 };
 const app = document.getElementById('app');
 const KIND_NAMES = { para: 'Para', example: 'Example', check: 'Check', exhibit: 'Exhibit', question: 'Question', case: 'Case', summary: 'Summary' };
@@ -32,7 +34,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13h (pen, eraser, writing space)';
+const APP_VERSION = '2026-12-13i (whole-page reading)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -571,10 +573,11 @@ async function viewReader(sid, itemId) {
         .map(([t, ic, lb, tip]) => `<button class="tool ${state.tool === t ? 'on' : ''}" data-tool="${t}" title="${tip}" aria-pressed="${state.tool === t}">${ic}<span class="tool-text"> ${lb}</span></button>`).join('')}
       <span class="ink-colors" data-colors></span>
       <span class="ink-gap"></span>
+      <button class="tool ${state.readView === 'page' ? 'on' : ''}" data-view-toggle aria-pressed="${state.readView === 'page'}" title="${state.readView === 'page' ? 'Showing the whole book page. Tap to see just this paragraph.' : 'Showing just this paragraph. Tap to see the whole book page.'}">📄<span class="tool-text"> Whole page</span></button>
       <button class="tool" data-undo title="Undo (⌘Z)" disabled>↶<span class="tool-text"> Undo</span></button>
       <button class="tool" data-pad-toggle title="A lined space under this paragraph for your own writing">✍️<span class="tool-text"> Writing space</span></button>
     </div></div>
-    <main class="reader-body">${splitting ? '<p class="split-hint">Tap the line where the <b>new</b> item should start.</p>' : ''}<div class="page-crops" data-crops><div class="loading">Opening page ${it.page + 1}…</div></div>
+    <main class="reader-body">${splitting ? '<p class="split-hint">Tap the line where the <b>new</b> item should start.</p>' : ''}<div class="page-crops ${state.readView === 'page' ? 'whole' : ''}" data-crops><div class="loading">Opening page ${it.page + 1}…</div></div>
       ${it.solution ? `<div class="solution-wrap"><button class="btn" data-solution>Show solution</button><div class="page-crops" data-sol hidden></div></div>` : ''}
       <section class="pad-box" data-pad-box hidden></section>
     </main>
@@ -583,6 +586,10 @@ async function viewReader(sid, itemId) {
       <button class="btn primary big" data-done>${done ? '✓ Done · Next' : 'Mark done & next'} <kbd>Space</kbd></button>
       <button class="btn" data-go="${next ? esc(next.id) : ''}" ${next ? '' : 'disabled'}>Next ▶</button>
     </footer>`;
+  const wholePage = state.readView === 'page';
+  const pagesShown = [...new Set(it.regions.map((r) => r.page))];
+  const keepPlace = wholePage && state.lastPage?.sid === sid && state.lastPage.page === pagesShown[0];
+  if (keepPlace) { app.querySelector('[data-crops]').style.minHeight = `${state.lastPage.h}px`; window.scrollTo(0, state.lastPage.scrollY); }
 
   const doc = await getDoc(rec.bookId);
   const marksRec = (await db.get('highlights', pkey(sid, it.id))) || { key: pkey(sid, it.id), marks: [] };
@@ -611,6 +618,11 @@ async function viewReader(sid, itemId) {
     if (pc) { state.penColor = pc.dataset.pen; return setTool('pen'); }
     if (e.target.closest('[data-undo]')) { await inkUndo(marksRec, inkEnv); inkEnv.onChange(); return; }
     if (e.target.closest('[data-pad-toggle]')) togglePad();
+    if (e.target.closest('[data-view-toggle]')) {
+      state.readView = state.readView === 'page' ? 'cut' : 'page';
+      localStorage.setItem('study-journal-view', state.readView);
+      state.lastPage = null; route();
+    }
   });
   const padBox = app.querySelector('[data-pad-box]');
   let unmountPad = null;
@@ -621,7 +633,11 @@ async function viewReader(sid, itemId) {
     if (show) padBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
   if (marksRec.pad?.strokes?.length) { padBox.hidden = false; app.querySelector('[data-pad-toggle]').classList.add('on'); unmountPad = mountPad(padBox, marksRec, inkEnv); }
-  await drawCrops(crops, doc, rec.bookId, it.regions, it, marksRec, rec.tree.columns);
+  if (wholePage) {
+    if (!(await drawWholePages(crops, doc, rec, it, marksRec, seq))) return;
+    placeBox(crops, keepPlace ? state.lastPage : null);
+  } else await drawCrops(crops, doc, rec.bookId, it.regions, it, marksRec, rec.tree.columns);
+  crops.style.minHeight = '';
 
   const go = (id) => { if (id) location.hash = `#/r/${sid}/${encodeURIComponent(id)}`; };
   app.querySelector('[data-notes-edit]').addEventListener('click', () => editNoteLink({ sid, module: f.module, section: f.section, level: note?.level || 'module' }));
@@ -640,6 +656,18 @@ async function viewReader(sid, itemId) {
       const preview = await textOfLines(doc, it.lineBoxes.slice(at, at + 2));
       const newId = `${it.id}.x${Date.now().toString(36)}`;
       if (await doEdit(sid, { type: 'split', id: it.id, at, newId, preview })) { state.splitItem = null; route(); }
+    });
+  }
+  if (wholePage && !splitting) {
+    let down = null;
+    crops.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: Date.now() }; });
+    crops.addEventListener('click', (e) => {
+      const wrap = e.target.closest('.crop');
+      if (!wrap?._toPage || !down || state.tool !== 'none') return;
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 || Date.now() - down.t > 600) return;
+      const p = wrap._toPage(e);
+      const hit = wrap._paras.find((q) => q.item !== it && p.y >= q.y0 - 3 && p.y <= q.y1 + 3 && p.x >= q.x0 - 10 && p.x <= q.x1 + 10);
+      if (hit) go(hit.item.id);
     });
   }
   const markAndNext = async () => {
@@ -670,7 +698,15 @@ async function viewReader(sid, itemId) {
   };
   document.addEventListener('keydown', onKey);
   const stopTimer = startReadingTimer(sid);
-  leaveView = () => { document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'tool-on', 'finger-draw', 'splitting'); delete document.body.dataset.tool; unmountPad?.(); inkEnv.onChange = null; stopTimer(); };
+  leaveView = () => {
+    if (wholePage) {
+      const box = crops.querySelector('.para-box'), wrap = box?.parentElement;
+      state.lastPage = box && wrap.isConnected ? { sid, page: pagesShown[0], scrollY: window.scrollY, h: crops.offsetHeight,
+        box: { left: box.offsetLeft, top: box.offsetTop, width: box.offsetWidth, height: box.offsetHeight } } : null;
+      // free the big drawing layers now (iPad Safari has a tight limit on canvas memory)
+      crops.querySelectorAll('canvas.hl-layer, canvas.ink-layer').forEach((c) => { c.width = 0; c.height = 0; });
+    }
+    document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'tool-on', 'finger-draw', 'splitting'); delete document.body.dataset.tool; unmountPad?.(); inkEnv.onChange = null; stopTimer(); };
 }
 
 // ---------- edit mode (join / split) ----------
@@ -781,6 +817,103 @@ async function drawCrops(container, doc, bookId, regions, item, marksRec, column
     container.appendChild(wrap);
     if (item && marksRec) attachInk(wrap, overlay, inkLayer, { reg, x0, scale, cssScale, boxes, rec: marksRec }, inkEnv);
   }
+}
+
+// Whole-page view: each book page the item is on, as it is in the book, with a box round the item.
+// The other paragraphs on the page show their highlights and pen marks too, and a ✓ when they're done.
+async function drawWholePages(container, doc, rec, it, marksRec, seq) {
+  const sid = rec.id;
+  const pages = [...new Set(it.regions.map((r) => r.page))];
+  const onPage = (pg) => rec.flat.map((f) => f.item).filter((x) => x.regions.some((r) => r.page === pg));
+  const others = [...new Set(pages.flatMap(onPage))].filter((x) => x !== it);
+  const otherRecs = await Promise.all(others.map(async (x) => (await db.get('highlights', pkey(sid, x.id))) || { key: pkey(sid, x.id), marks: [] }));
+  if (seq !== routeSeq) return false;
+  const maxCss = Math.min(container.clientWidth || 800, 860);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const frag = document.createDocumentFragment();
+  for (const pg of pages) {
+    const page = await doc.getPage(pg + 1);
+    const vp1 = page.getViewport({ scale: 1 });
+    const items = onPage(pg);
+    const lineBoxes = items.flatMap((x) => x.lineBoxes.filter((b) => b[0] === pg));
+    const col = rec.tree.columns ? rec.tree.columns[pg % 2] : [72, vp1.width - 72];
+    // the text column of the page (plus room for the box and ticks); the page's top and bottom are kept whole
+    let x0 = Math.min(col[0], ...lineBoxes.map((b) => b[3])) - 30;
+    let x1 = Math.max(col[1], ...lineBoxes.map((b) => b[4])) + 22;
+    x0 = Math.max(0, x0); x1 = Math.min(vp1.width, x1);
+    const cssScale = maxCss / (x1 - x0), scale = cssScale * dpr;
+    const { canvas: pageCanvas } = await renderPage(doc, rec.bookId, pg, scale);
+    if (seq !== routeSeq) return false;
+    const reg = { page: pg, y0: 0, y1: vp1.height };
+    const wrap = document.createElement('div');
+    wrap.className = 'crop whole-page';
+    wrap.style.width = `${(x1 - x0) * cssScale}px`;
+    wrap.style.height = `${vp1.height * cssScale}px`;
+    // the rendered page itself is shown (shifted to the column), rather than a copy of it, to save memory
+    pageCanvas.className = 'page-canvas';
+    Object.assign(pageCanvas.style, { left: `${-x0 * cssScale}px`, top: '0', width: `${vp1.width * cssScale}px`, height: `${vp1.height * cssScale}px` });
+    const w = Math.round((x1 - x0) * scale), h = Math.round(vp1.height * scale);
+    const overlay = document.createElement('canvas'); overlay.width = w; overlay.height = h; overlay.className = 'hl-layer';
+    const inkLayer = document.createElement('canvas'); inkLayer.width = w; inkLayer.height = h; inkLayer.className = 'ink-layer';
+    wrap.append(pageCanvas, overlay, inkLayer);
+    // where each paragraph sits on this page
+    const css = (v) => `${v * cssScale}px`;
+    wrap._paras = items.map((x) => {
+      const rs = x.regions.filter((r) => r.page === pg);
+      const bs = x.lineBoxes.filter((b) => b[0] === pg);
+      return { item: x, y0: Math.min(...rs.map((r) => r.y0)), y1: Math.max(...rs.map((r) => r.y1)),
+        x0: bs.length ? Math.min(...bs.map((b) => b[3])) : col[0], x1: bs.length ? Math.max(...bs.map((b) => b[4])) : col[1] };
+    });
+    for (const q of wrap._paras) {
+      if (q.item === it) {
+        const box = document.createElement('div');
+        box.className = 'para-box';
+        // edges halfway to the neighbouring paragraphs, so the box never runs through their lines
+        let top = q.y0 - 3, bot = q.y1 + 3;
+        for (const o of wrap._paras) {
+          if (o === q) continue;
+          if (o.y1 > top && o.y0 < q.y0) top = Math.max(top, (o.y1 + q.y0) / 2);
+          if (o.y0 < bot && o.y1 > q.y1) bot = Math.min(bot, (o.y0 + q.y1) / 2);
+        }
+        Object.assign(box.style, { left: css(q.x0 - 9 - x0), top: css(top), width: css(q.x1 - q.x0 + 18), height: css(bot - top) });
+        wrap.appendChild(box);
+      } else {
+        const done = isDone(sid, q.item.id);
+        const mark = document.createElement('div');
+        mark.className = `para-mark ${done ? 'done' : ''}`;
+        mark.title = `${q.item.label}${done ? ' · done' : ''}`;
+        Object.assign(mark.style, { left: css(q.x0 - 20 - x0), top: css(q.y0), height: css(Math.max(8, q.y1 - q.y0)) });
+        if (done) mark.innerHTML = '<span>✓</span>';
+        wrap.appendChild(mark);
+      }
+    }
+    frag.appendChild(wrap);
+    const boxes = it.lineBoxes.filter((b) => b[0] === pg);
+    attachInk(wrap, overlay, inkLayer, { reg, x0, scale, cssScale, boxes, rec: marksRec, others: otherRecs }, inkEnv);
+  }
+  container.innerHTML = '';
+  container.appendChild(frag);
+  return true;
+}
+// Brings the box into view. Coming from the paragraph before it on the same page, the box slides down to its new place.
+function placeBox(container, from) {
+  const box = container.querySelector('.para-box');
+  if (!box) return;
+  const head = document.querySelector('.reader-head')?.offsetHeight || 0;
+  const foot = document.querySelector('.reader-bar')?.offsetHeight || 0;
+  if (from?.box && box.parentElement === container.firstElementChild) {
+    const to = { left: box.style.left, top: box.style.top, width: box.style.width, height: box.style.height };
+    Object.assign(box.style, { left: `${from.box.left}px`, top: `${from.box.top}px`, width: `${from.box.width}px`, height: `${from.box.height}px` });
+    box.getBoundingClientRect(); // start from the old place
+    box.classList.add('moving');
+    Object.assign(box.style, to);
+  }
+  const r = box.parentElement.getBoundingClientRect();
+  const top = r.top + parseFloat(box.style.top), bottom = top + parseFloat(box.style.height);
+  const roomy = top >= head + 8 && bottom <= window.innerHeight - foot - 8;
+  if (from && roomy) return;
+  const y = window.scrollY + top - head - 24;
+  window.scrollTo({ top: Math.max(0, y), behavior: from ? 'smooth' : 'auto' });
 }
 
 // Counts reading time while the reader is open and you're active (pauses after 3 idle minutes).

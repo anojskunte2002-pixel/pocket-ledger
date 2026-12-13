@@ -33,6 +33,7 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Import all new books in one go; subjects listed in curriculum order | Done |
 | a-Shell starts the server by itself when opened (via `~/Documents/.profile`) | Done |
 | Pen (4 colours), eraser, undo, and a lined writing space under each item | Done |
+| Whole-page reading: the real book page with a box round the paragraph; the box moves on as you tick items off | Done |
 
 ## Use it on the iPad
 
@@ -59,6 +60,8 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 
 - **Library →** subject **→** module: every item has a checkbox. Tap the box to tick without reading, or tap the row to open it in the reader.
 - **In the reader:**
+  - You see the whole book page, with a blue box round the paragraph you're on. *Mark done & next* (or Space) ticks it and the box moves down to the next one. Paragraphs you've finished get a green ✓ in the margin; grey bars are ones still to do. Tap any paragraph on the page to jump the box there.
+  - **📄 Whole page** in the tool bar switches to the older view that shows just the paragraph, cut out of the page. Tap it again to go back. The app remembers your choice.
   - **Space** or *Mark done & next* ticks the item and moves to the next unticked one.
   - **← / →** move around.
   - The tool bar under the title: **👆 Read · 🖍️ Highlight · ✏️ Pen · 🧽 Eraser · ↶ Undo · ✍️ Writing space**.

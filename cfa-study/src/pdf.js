@@ -26,7 +26,7 @@ export async function openPdf(bytes) {
 
 // Rendered pages are cached so moving between paragraphs on one page is instant.
 const pageCache = new Map(); // key → { canvas, scale }
-const MAX_CACHED = 8;
+const MAX_CACHED = 5; // big canvases: iPad Safari has a tight canvas-memory limit
 
 export async function renderPage(doc, docKey, pageIndex, scale) {
   const key = `${docKey}:${pageIndex}:${scale.toFixed(3)}`;
