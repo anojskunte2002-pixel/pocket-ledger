@@ -185,7 +185,7 @@ async function viewHome() {
 }
 
 function importButton(label = 'Import a book') {
-  return `<label class="btn primary file-btn">${esc(label)}<input type="file" accept=".pdf,.cnote,application/pdf" hidden data-import></label>`;
+  return `<label class="btn primary file-btn">${esc(label)}<input type="file" hidden data-import></label>`;
 }
 
 function bindImport() {
