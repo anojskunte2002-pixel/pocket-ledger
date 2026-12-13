@@ -7,7 +7,7 @@ const out = process.argv[2];
 if (!out) { console.error('Usage: node tools/flat.mjs <output-folder>'); process.exit(1); }
 rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true });
 const files = ['index.html', 'styles.css', 'manifest.webmanifest', 'sw.js', 'README.md',
-  'src/app.js', 'src/db.js', 'src/pdf.js', 'src/importer.js', 'src/sky.js',
+  'src/app.js', 'src/db.js', 'src/pdf.js', 'src/importer.js', 'src/sky.js', 'src/edit.js', 'src/export.js',
   'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/fflate.js', 'vendor/LICENSE-fflate.txt', 'vendor/LICENSE-pdfjs.txt',
   'serve.py', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 const text = /\.(html|css|js|mjs|webmanifest)$/;

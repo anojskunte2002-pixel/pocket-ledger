@@ -22,8 +22,10 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Video log (Ashwin Bajaj lessons: subject, module or topic, lesson, minutes) | Done |
 | Calendar: month view, totals, streak, questions %, time by subject | Done |
 | "Open my notes" link to your OneNote page, per module | Done |
-| Notion export | Next |
-| Edit mode (merge / split a paragraph) | Next |
+| Background moods (8 animated + Paper) | Done |
+| Notion export (Study log for a Notion Calendar, Checklist, Modules, Videos as CSV) | Done |
+| Edit mode (join / split items; kept after re-import; undo) | Done |
+| One-step updates in a-Shell (`serve.py` installs a newer zip by itself) | Done |
 
 ## Use it on the iPad
 
@@ -59,6 +61,9 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Calendar:** each day shows its total time and a reading / video / practice bar. Tap a day to see or edit it.
 - **OneNote:** on a module page tap *Link my OneNote page*. In OneNote use **⋯ → Copy Link to Page** and paste it. After that, *Open my notes* jumps to that page.
 - **✦ Mood** (top right, also in Settings): pick a background — Paper, Nebula, Aurora, Galaxy, Warp, Star rain, Firefly forest, Neon veins or Glow shore. *Moving / Slow / Still* sets the animation; by default it dims and slows while you read. The page itself stays white so it's easy to read. Saved on this iPad only.
+- **Edit splits** (module page): *Join ↓* merges an item with the one below. To split, open the item, tap *✂ Split*, then tap the line where the new item starts. *Undo last edit* is on the module page.
+- **Settings → Export for Notion:** four CSV files for your own Notion. Import *Study log.csv* and add a *Calendar* view on *Date*.
+- **Updating in a-Shell:** save the new `study-journal-ipad.zip` into a-Shell's folder (choose *Replace*), run `python3 study-journal/serve.py`, then open the app once.
 - **Settings → Save backup file** about once a week. Keep the file in iCloud Drive. *Restore* brings everything back on a new iPad.
 
 ## For whoever maintains this

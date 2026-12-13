@@ -286,3 +286,10 @@ body.dark .swatch.on { border-color: #fff; }
 body.dark .crop { box-shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 10px 40px rgba(0, 0, 0, .55); }
 body.dark .mood-tile canvas { background: #000; }
 @media (max-width: 640px) { .mood-btn-text { display: none; } .mood-grid { grid-template-columns: repeat(2, 1fr); } }
+
+/* ---------- edit mode & Notion ---------- */
+.join-btn { flex: none; align-self: center; }
+.edit-hint { margin: 1rem 0 0; display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; border-style: dashed; }
+.split-hint { text-align: center; margin: 0 0 .8rem; padding: .5rem; border-radius: 10px; background: #fff3c4; color: #5a4300; }
+body.splitting .crop { cursor: crosshair; outline: 2px dashed #e08a3c; outline-offset: 3px; }
+.how { margin-top: .6rem; } .how summary { cursor: pointer; color: var(--navy); } .how ol { padding-left: 1.2rem; margin: .5rem 0 0; display: grid; gap: .3rem; }

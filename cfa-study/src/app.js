@@ -2,6 +2,8 @@ import { db, askPersistence } from './db.js';
 import { extractPdf, openPdf, renderPage } from './pdf.js';
 import { importBook } from './importer.js';
 import { MOODS, moodById, startSky, drawThumb } from './sky.js';
+import { applyOp, applyOps, recount } from './edit.js';
+import { exportForNotion } from './export.js';
 
 // ---------- state ----------
 const state = {
@@ -10,6 +12,8 @@ const state = {
   docs: new Map(),      // bookId → pdf.js document
   highlightColor: 'yellow',
   highlighter: false,
+  editMode: false,       // module page: show Join buttons; reader: show Split
+  splitItem: null,       // reader: the item being split
 };
 const app = document.getElementById('app');
 const KIND_NAMES = { para: 'Para', example: 'Example', check: 'Check', exhibit: 'Exhibit', question: 'Question', case: 'Case', summary: 'Summary' };
@@ -20,6 +24,22 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
+const APP_VERSION = '2026-12-13 (moods, edit mode, Notion export)';
+
+// Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
+async function saveFiles(files, title) {
+  const list = files.map((f) => new File([f.blob || f.text], f.name, { type: f.type || 'text/csv' }));
+  if (navigator.canShare?.({ files: list })) {
+    try { await navigator.share({ files: list, title }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
+  }
+  for (const f of list) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f); a.download = f.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return true;
+}
 const localDay = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // ---------- loading ----------
@@ -226,7 +246,9 @@ async function runImport(file) {
     state.docs.delete(bookId);
     for (const tree of result.subjects) {
       const id = slug(tree.title);
-      const rec = { id, bookId, title: tree.title, tree, importedAt: new Date().toISOString() };
+      const origTree = structuredClone(tree);
+      applyOps(tree, (await db.meta(`edits:${id}`)) || []);
+      const rec = { id, bookId, title: tree.title, tree, origTree, importedAt: new Date().toISOString() };
       await db.put('subjects', rec);
     }
     await askPersistence();
@@ -257,7 +279,7 @@ async function viewSubject(sid) {
   app.innerHTML = shell(`<h1>${esc(rec.title)}</h1><p class="muted">${countsLine(rec.tree.counts)}</p><div class="list">${rows}</div>`, { crumbs: [['Library', '#/'], [rec.title]] });
 }
 
-function itemRow(sid, it) {
+function itemRow(sid, it, next) {
   const done = isDone(sid, it.id);
   return `<li class="item ${done ? 'done' : ''} kind-${it.kind}">
     <button class="check" data-toggle="${esc(it.id)}" aria-pressed="${done}" aria-label="Mark ${esc(it.label)} as ${done ? 'not done' : 'done'}">${done ? '✓' : ''}</button>
@@ -265,13 +287,13 @@ function itemRow(sid, it) {
       <span class="item-label">${esc(it.label)}</span>
       <span class="item-preview">${esc(it.preview)}</span>
       <span class="item-page">p.${it.page + 1}</span>
-    </a></li>`;
+    </a>${state.editMode && next ? `<button class="btn small join-btn" data-join="${esc(it.id)}" data-join-next="${esc(next.id)}" title="Join ${esc(it.label)} with the item below">Join ↓</button>` : ''}</li>`;
 }
 
 function nodeBlock(sid, node, depth) {
   const items = depth === 0 ? itemsOfSection(node) : itemsOfNode(node);
   const d = countDone(sid, items);
-  const own = node.items.length ? `<ul class="items">${node.items.map((it) => itemRow(sid, it)).join('')}</ul>` : '';
+  const own = node.items.length ? `<ul class="items">${node.items.map((it, i) => itemRow(sid, it, node.items[i + 1])).join('')}</ul>` : '';
   const subs = depth === 0 ? node.subsections.map((ss) => nodeBlock(sid, ss, 1)).join('') : '';
   const tag = depth === 0 ? 'h3' : 'h4';
   return `<details class="node depth-${depth}" ${depth === 0 && d < items.length ? 'open' : ''} ${depth === 1 ? 'open' : ''}>
@@ -289,6 +311,7 @@ async function viewModule(sid, mid) {
   const firstOpen = items.find((it) => !isDone(sid, it.id)) || items[0];
   const hl = (await db.all('highlights')).filter((h) => h.key.startsWith(`${sid}/${mid}.`) && h.marks.length).length;
   const noteUrl = await db.meta(`onenote:${sid}/${mid}`);
+  const edits = ((await db.meta(`edits:${sid}`)) || []).length;
   const vids = (await db.all('videos')).filter((v) => v.subject === rec.title && v.moduleId === mid);
   const vidMin = vids.reduce((n, v) => n + (+v.minutes || 0), 0);
   app.innerHTML = shell(`
@@ -301,8 +324,12 @@ async function viewModule(sid, mid) {
         ${noteUrl ? `<a class="btn" href="${esc(noteUrl)}" target="_blank" rel="noopener">Open my notes ↗</a><button class="btn small" data-onenote title="Change OneNote link">✎</button>`
           : `<button class="btn" data-onenote>Link my OneNote page</button>`}
         <a class="btn" href="#/today/${sid}/${mid}">+ Log video</a>
+        <button class="btn ${state.editMode ? 'primary' : ''}" data-edit-mode aria-pressed="${state.editMode}">${state.editMode ? 'Done editing' : 'Edit splits'}</button>
       </div>
     </div>
+    ${state.editMode ? `<div class="card edit-hint"><b>Edit mode.</b> <span class="muted small">Tap <b>Join ↓</b> to make an item and the one below it a single item.
+      To split one, open it and tap <b>✂ Split</b>, then tap the line where the new item should start. Your edits are kept if you import the book again.</span>
+      ${edits ? `<button class="btn small" data-undo-edit>Undo last edit (${edits} made)</button>` : ''}</div>` : ''}
     <p class="muted small module-meta">Videos for this module: ${vids.length ? `${vids.length} logged · ${fmtMin(vidMin)}` : 'none logged yet'}</p>
     <div class="onenote-form card" hidden>
       <h4>Link your OneNote page for LM${m.num}</h4>
@@ -322,7 +349,19 @@ async function viewModule(sid, mid) {
   });
   form.querySelector('[data-onenote-clear]')?.addEventListener('click', async () => { await db.del('meta', `onenote:${sid}/${mid}`); route(); });
 
+  app.querySelector('[data-edit-mode]').addEventListener('click', () => { state.editMode = !state.editMode; route(); });
+  app.querySelector('[data-undo-edit]')?.addEventListener('click', async () => { if (confirm('Undo your last join or split?')) { await undoEdit(sid); route(); } });
   app.querySelector('.tree').addEventListener('click', async (e) => {
+    const j = e.target.closest('[data-join]');
+    if (j) {
+      e.preventDefault();
+      const keepOpen = [...app.querySelectorAll('details.node')].map((d) => d.open);
+      if (await doEdit(sid, { type: 'merge', a: j.dataset.join, b: j.dataset.joinNext })) {
+        await route();
+        app.querySelectorAll('details.node').forEach((d, i) => { if (keepOpen[i] != null) d.open = keepOpen[i]; });
+      }
+      return;
+    }
     const b = e.target.closest('[data-toggle]');
     if (!b) return;
     e.preventDefault();
@@ -355,6 +394,7 @@ async function viewReader(sid, itemId) {
 
   const prev = rec.flat[pos - 1]?.item, next = rec.flat[pos + 1]?.item;
   const done = isDone(sid, it.id);
+  const splitting = state.editMode && state.splitItem === it.id;
   document.body.classList.add('reading');
   app.innerHTML = `
     <header class="reader-top">
@@ -363,12 +403,13 @@ async function viewReader(sid, itemId) {
         <div class="small muted">LM${f.module.num} › ${esc(f.section.title)}${f.node !== f.section ? ` › ${esc(f.node.title)}` : ''}</div>
         <div class="reader-title">${esc(it.label)} <span class="muted">· ${nth} of ${siblings.length} · p.${it.page + 1}</span></div>
       </div>
+      ${state.editMode && it.lineBoxes.length > 1 ? `<button class="btn small ${splitting ? 'primary' : ''}" data-split-toggle title="Split this item in two">✂ Split</button>` : ''}
       <div class="hl-tools" role="group" aria-label="Highlighter">
         <button class="icon-btn ${state.highlighter ? 'on' : ''}" data-hl-toggle title="Highlighter (H)" aria-pressed="${state.highlighter}">✎</button>
         ${Object.keys(COLORS).map((c) => `<button class="swatch sw-${c} ${state.highlightColor === c ? 'on' : ''}" data-color="${c}" aria-label="${c} highlighter"></button>`).join('')}
       </div>
     </header>
-    <main class="reader-body"><div class="page-crops" data-crops><div class="loading">Opening page ${it.page + 1}…</div></div>
+    <main class="reader-body">${splitting ? '<p class="split-hint">Tap the line where the <b>new</b> item should start.</p>' : ''}<div class="page-crops" data-crops><div class="loading">Opening page ${it.page + 1}…</div></div>
       ${it.solution ? `<div class="solution-wrap"><button class="btn" data-solution>Show solution</button><div class="page-crops" data-sol hidden></div></div>` : ''}
     </main>
     <footer class="reader-bar">
@@ -383,6 +424,23 @@ async function viewReader(sid, itemId) {
   await drawCrops(crops, doc, rec.bookId, it.regions, it, marksRec, rec.tree.columns);
 
   const go = (id) => { if (id) location.hash = `#/r/${sid}/${encodeURIComponent(id)}`; };
+  app.querySelector('[data-split-toggle]')?.addEventListener('click', () => { state.splitItem = splitting ? null : it.id; route(); });
+  document.body.classList.toggle('splitting', splitting);
+  if (splitting) {
+    crops.addEventListener('click', async (e) => {
+      const wrap = e.target.closest('.crop');
+      if (!wrap?._toPage) return;
+      const p = wrap._toPage(e);
+      // first line box whose top is at or below the tap = where the new item starts
+      let at = it.lineBoxes.findIndex((b) => b[0] === p.page && b[2] >= p.y);
+      if (at < 0) return;
+      if (at === 0) { alert('That is the first line. Tap a line further down to split there.'); return; }
+      if (!confirm('Start a new item at this line?')) return;
+      const preview = await textOfLines(doc, it.lineBoxes.slice(at, at + 2));
+      const newId = `${it.id}.x${Date.now().toString(36)}`;
+      if (await doEdit(sid, { type: 'split', id: it.id, at, newId, preview })) { state.splitItem = null; route(); }
+    });
+  }
   const markAndNext = async () => {
     await setDone(sid, it.id, true);
     const n = nextUnread(rec, it.id) || next;
@@ -420,7 +478,70 @@ async function viewReader(sid, itemId) {
   };
   document.addEventListener('keydown', onKey);
   const stopTimer = startReadingTimer(sid);
-  leaveView = () => { document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'hl-mode'); stopTimer(); };
+  leaveView = () => { document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'hl-mode', 'splitting'); stopTimer(); };
+}
+
+// ---------- edit mode (join / split) ----------
+const subjectRecord = (rec) => ({ id: rec.id, bookId: rec.bookId, title: rec.title, tree: rec.tree, origTree: rec.origTree, importedAt: rec.importedAt, order: rec.order });
+async function saveSubject(rec) {
+  await db.put('subjects', subjectRecord(rec));
+  state.subjects.set(rec.id, indexSubject(rec));
+}
+async function moveMarks(sid, fromId, toId, test = () => true) {
+  const from = await db.get('highlights', pkey(sid, fromId));
+  if (!from?.marks?.length) return;
+  const moving = from.marks.filter(test);
+  if (!moving.length) return;
+  const to = (await db.get('highlights', pkey(sid, toId))) || { key: pkey(sid, toId), marks: [] };
+  to.marks.push(...moving);
+  from.marks = from.marks.filter((m) => !moving.includes(m));
+  await db.put('highlights', to); await db.put('highlights', from);
+}
+async function doEdit(sid, op) {
+  const rec = state.subjects.get(sid);
+  if (!rec.origTree) rec.origTree = structuredClone(rec.tree); // books imported before edit mode existed
+  const res = applyOp(rec.tree, op);
+  if (!res) { alert("That edit couldn't be made here."); return false; }
+  recount(rec.tree);
+  if (op.type === 'merge') {
+    await moveMarks(sid, res.removed, res.kept);
+    if (isDone(sid, res.removed)) await setDone(sid, res.removed, false);
+  } else {
+    const { page, y } = res.splitAt;
+    await moveMarks(sid, res.kept, res.added, (m) => m.page > page || (m.page === page && m.y0 >= y));
+  }
+  const ops = (await db.meta(`edits:${sid}`)) || [];
+  ops.push(op);
+  await db.meta(`edits:${sid}`, ops);
+  await saveSubject(rec);
+  return true;
+}
+async function undoEdit(sid) {
+  const rec = state.subjects.get(sid);
+  const ops = (await db.meta(`edits:${sid}`)) || [];
+  const last = ops.pop();
+  if (!last || !rec.origTree) return;
+  if (last.type === 'split') {
+    await moveMarks(sid, last.newId, last.id);
+    if (isDone(sid, last.newId)) await setDone(sid, last.newId, false);
+  }
+  rec.tree = structuredClone(rec.origTree);
+  applyOps(rec.tree, ops);
+  await db.meta(`edits:${sid}`, ops);
+  await saveSubject(rec);
+}
+// The words on a few lines of the page, for the preview of a newly split item.
+async function textOfLines(doc, boxes) {
+  try {
+    if (!boxes.length) return '';
+    const page = await doc.getPage(boxes[0][0] + 1);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    const parts = tc.items.map((t) => ({ s: t.str, x: t.transform[4], y: vp.height - t.transform[5] }))
+      .filter((t) => t.s.trim() && boxes.some((b) => b[0] === boxes[0][0] && t.y >= b[1] - 2 && t.y <= b[2] + 4 && t.x >= b[3] - 3 && t.x <= b[4] + 3))
+      .sort((a, b) => Math.round(a.y) - Math.round(b.y) || a.x - b.x);
+    return parts.map((t) => t.s).join(' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+  } catch { return ''; }
 }
 
 // Draws each region of an item as its own cut-out of the page, with highlights on top.
@@ -472,8 +593,9 @@ function attachHighlighter(wrap, overlay, ctx) {
   paint();
   const toPage = (e) => {
     const r = wrap.getBoundingClientRect();
-    return { x: x0 + (e.clientX - r.left) / cssScale, y: reg.y0 + (e.clientY - r.top) / cssScale };
+    return { x: x0 + (e.clientX - r.left) / cssScale, y: reg.y0 + (e.clientY - r.top) / cssScale, page: reg.page };
   };
+  wrap._toPage = toPage;
   const lineAt = (y) => {
     let best = -1, bestD = 1e9;
     boxes.forEach((b, i) => { const d = y < b[1] ? b[1] - y : y > b[2] ? y - b[2] : 0; if (d < bestD) { bestD = d; best = i; } });
@@ -497,7 +619,7 @@ function attachHighlighter(wrap, overlay, ctx) {
   wrap.addEventListener('touchstart', (e) => { if (stylus(e)) e.preventDefault(); }, { passive: false });
   wrap.addEventListener('touchmove', (e) => { if (stylus(e)) e.preventDefault(); }, { passive: false });
   wrap.addEventListener('pointerdown', (e) => {
-    const active = state.highlighter || e.pointerType === 'pen';
+    const active = (state.highlighter || e.pointerType === 'pen') && !document.body.classList.contains('splitting');
     if (!active) return;
     const p = toPage(e);
     const line = lineAt(p.y);
@@ -600,8 +722,20 @@ async function viewSettings() {
       <button class="btn primary" data-backup>Save backup file</button>
       <label class="btn file-btn">Restore from backup<input type="file" accept=".json,application/json" hidden data-restore></label>
     </section>
+    <section class="card"><h3>Notion</h3>
+      <p class="muted small">Makes 4 small files for your own Notion: <b>Study log</b> (one row per day: reading, video and practice minutes, items ticked, questions, note), <b>Checklist</b> (every paragraph, example and question with Done yes/no), <b>Modules</b> (progress per module) and <b>Videos</b>. Nothing is sent anywhere; you choose where the files go.</p>
+      <button class="btn primary" data-notion>Export for Notion</button>
+      <details class="how"><summary class="small">How to put them in Notion</summary><ol class="small">
+        <li>Tap <b>Export for Notion</b> → <b>Save to Files</b> (or pick the Notion app if it's listed).</li>
+        <li>In Notion (app or notion.so), open the page you want them in → <b>⋯ → Import → CSV</b> → pick <b>Study log.csv</b>. It becomes a table.</li>
+        <li>In that table tap <b>+ Add view → Calendar</b>, and choose <b>Date</b>. Now each day shows your study time on a calendar.</li>
+        <li>Import <b>Checklist.csv</b>, <b>Modules.csv</b> and <b>Videos.csv</b> the same way. In Checklist, change the <b>Done</b> column's type to <b>Checkbox</b>.</li>
+        <li>To update Notion later, export again and import the new files (Notion makes new tables; delete the old ones).</li>
+      </ol></details>
+    </section>
     <section class="card"><h3>Storage</h3>
       <p class="muted small">${persisted ? 'Safari has agreed to keep this app\'s data.' : 'Tip: add this app to your Home Screen so Safari keeps its data.'} ${est ? `Using ${(est.usage / 1048576).toFixed(0)} MB.` : ''}</p>
+      <p class="muted small">App version: ${APP_VERSION}</p>
     </section>`, { crumbs: [['Library', '#/'], ['Settings']] });
   bindImport();
   bindLookPicker(app);
@@ -613,16 +747,15 @@ async function viewSettings() {
     if (!others.length) await db.del('books', s.bookId);
     await loadAll(); route();
   }));
+  app.querySelector('[data-notion]').addEventListener('click', async () => {
+    const data = { subjects: [...state.subjects.values()], progress: await db.all('progress'), days: await db.all('days'), videos: await db.all('videos'), meta: await db.all('meta') };
+    await saveFiles(exportForNotion(data), 'Study Journal for Notion');
+  });
   app.querySelector('[data-backup]').addEventListener('click', async () => {
     const data = { app: 'cfa-study-journal', version: 1, savedAt: new Date().toISOString() };
     for (const st of BACKUP_STORES) data[st] = await db.all(st);
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `cfa-study-backup-${today()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    await db.meta('lastBackup', new Date().toISOString());
+    if (await saveFiles([{ name: `cfa-study-backup-${today()}.json`, blob, type: 'application/json' }], 'Study Journal backup')) await db.meta('lastBackup', new Date().toISOString());
   });
   app.querySelector('[data-restore]').addEventListener('change', async (e) => {
     const file = e.target.files[0];

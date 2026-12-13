@@ -3,7 +3,41 @@
 import http.server, os, sys
 
 PORT = 8000
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+def self_update():
+    # One-step updates: if a newer study-journal*.zip sits next to this folder (in a-Shell's main folder),
+    # unpack it over this folder before starting. Your books and ticks are not in these files, so nothing is lost.
+    import glob, json, zipfile
+    parent = os.path.dirname(HERE)
+    zips = sorted(glob.glob(os.path.join(parent, 'study-journal*.zip')), key=os.path.getmtime)
+    if not zips:
+        return
+    newest = zips[-1]
+    stamp_file = os.path.join(HERE, '.installed.json')
+    stamp = {'zip': os.path.basename(newest), 'mtime': os.path.getmtime(newest), 'size': os.path.getsize(newest)}
+    try:
+        with open(stamp_file) as f:
+            if json.load(f) == stamp:
+                return
+    except Exception:
+        pass
+    name = os.path.basename(HERE)
+    with zipfile.ZipFile(newest) as z:
+        members = [m for m in z.namelist() if m.startswith(name + '/') and '..' not in m]
+        if not members:
+            return
+        for m in members:
+            z.extract(m, parent)
+    with open(stamp_file, 'w') as f:
+        json.dump(stamp, f)
+    print(f'Updated the app from {os.path.basename(newest)}.', flush=True)
+
+try:
+    self_update()
+except Exception as e:
+    print('Could not install the update zip:', e, flush=True)
+os.chdir(HERE)
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
