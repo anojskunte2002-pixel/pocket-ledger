@@ -1,6 +1,7 @@
 import { db, askPersistence } from './db.js';
 import { extractPdf, openPdf, renderPage } from './pdf.js';
 import { importBook } from './importer.js';
+import { MOODS, moodById, startSky, drawThumb } from './sky.js';
 
 // ---------- state ----------
 const state = {
@@ -127,6 +128,7 @@ function shell(inner, { crumbs = [], wide = false } = {}) {
   return `<header class="topbar">
       <a class="brand" href="#/"><span class="brand-mark">❦</span><span class="brand-text"> The Study Journal</span></a>
       <nav class="tabs">${[['#/', 'Library', location.hash.length < 3 || location.hash.startsWith('#/s/') || location.hash.startsWith('#/h/')], ['#/today', 'Today', location.hash.startsWith('#/today') || location.hash.startsWith('#/day/')], ['#/calendar', 'Calendar', location.hash.startsWith('#/calendar')], ['#/settings', 'Settings', location.hash === '#/settings']].map(([h, t, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</nav>
+      <button class="mood-btn" data-mood-open aria-label="Change background mood">✦<span class="mood-btn-text"> Mood</span></button>
     </header>
     <main class="${wide ? 'wide' : ''}">${crumbHtml}${inner}</main>`;
 }
@@ -573,6 +575,7 @@ async function viewSettings() {
   const est = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
   const lastBackup = await db.meta('lastBackup');
   app.innerHTML = shell(`<h1>Settings</h1>
+    <section class="card"><h3>Background &amp; mood</h3>${lookPicker()}</section>
     <section class="card"><h3>Books on this iPad</h3>
       ${subs.length ? `<ul class="plain">${subs.map((s) => `<li><b>${esc(s.title)}</b> <span class="muted small">· ${s.tree.modules.length} modules · imported ${new Date(s.importedAt).toLocaleDateString()}</span> <button class="btn small danger" data-remove="${s.id}">Remove</button></li>`).join('')}</ul>` : '<p class="muted">No books yet.</p>'}
       ${importButton()}
@@ -587,6 +590,7 @@ async function viewSettings() {
       <p class="muted small">${persisted ? 'Safari has agreed to keep this app\'s data.' : 'Tip: add this app to your Home Screen so Safari keeps its data.'} ${est ? `Using ${(est.usage / 1048576).toFixed(0)} MB.` : ''}</p>
     </section>`, { crumbs: [['Library', '#/'], ['Settings']] });
   bindImport();
+  bindLookPicker(app);
   app.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
     const s = state.subjects.get(b.dataset.remove);
     if (!confirm(`Remove ${s.title} from this iPad? Your ticks and highlights stay, so importing it again brings them back.`)) return;
@@ -870,8 +874,65 @@ async function viewCalendar(ym) {
   `);
 }
 
+// ---------- background moods ----------
+const LOOK_KEY = 'study-journal-look';
+const look = (() => {
+  const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const def = { mood: 'paper', motion: still ? 'still' : 'on', calmReading: true };
+  try { return { ...def, ...JSON.parse(localStorage.getItem(LOOK_KEY) || '{}') }; } catch { return def; }
+})();
+let stopSky = null;
+function applyLook() {
+  const m = moodById(look.mood), b = document.body;
+  [...b.classList].filter((c) => c.startsWith('mood-')).forEach((c) => b.classList.remove(c));
+  b.classList.add(`mood-${m.id}`);
+  b.classList.toggle('dark', !!m.dark);
+  b.classList.toggle('calm-read', look.calmReading);
+  if (m.dark) { b.style.setProperty('--accent', m.accent); b.style.setProperty('--accent-2', m.accent2); b.style.setProperty('--base', m.base); }
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', m.dark ? m.base : '#f4efe6');
+  if (stopSky) { stopSky(); stopSky = null; }
+  let cv = document.getElementById('sky');
+  if (!m.dark) { cv?.remove(); return; }
+  if (!cv) { cv = document.createElement('canvas'); cv.id = 'sky'; cv.setAttribute('aria-hidden', 'true'); b.prepend(cv); }
+  stopSky = startSky(cv, { mood: m.id, motion: look.motion, calm: () => (b.classList.contains('reading') && look.calmReading ? 0.3 : 1) });
+}
+function saveLook() { localStorage.setItem(LOOK_KEY, JSON.stringify(look)); applyLook(); }
+function lookPicker() {
+  return `<div class="look">
+    <div class="mood-grid">${MOODS.map((m) => `<button class="mood-tile ${m.id === look.mood ? 'on' : ''}" data-mood="${m.id}" aria-pressed="${m.id === look.mood}">
+      <canvas width="180" height="120" data-thumb="${m.id}"></canvas><b>${esc(m.name)}</b><span>${esc(m.note)}</span></button>`).join('')}</div>
+    <div class="look-row"><span class="small">Movement</span>
+      <div class="seg">${[['on', 'Moving'], ['slow', 'Slow'], ['still', 'Still']].map(([v, t]) => `<button class="${look.motion === v ? 'on' : ''}" data-motion="${v}">${t}</button>`).join('')}</div></div>
+    <label class="look-row check-row"><input type="checkbox" data-calm ${look.calmReading ? 'checked' : ''}> <span class="small">Dim and slow the background while I'm reading</span></label>
+  </div>`;
+}
+function bindLookPicker(root) {
+  root.querySelectorAll('[data-thumb]').forEach((c) => drawThumb(c, c.dataset.thumb));
+  const refresh = () => {
+    root.querySelectorAll('[data-mood]').forEach((b) => { b.classList.toggle('on', b.dataset.mood === look.mood); b.setAttribute('aria-pressed', b.dataset.mood === look.mood); });
+    root.querySelectorAll('[data-motion]').forEach((b) => b.classList.toggle('on', b.dataset.motion === look.motion));
+  };
+  root.querySelectorAll('[data-mood]').forEach((b) => b.addEventListener('click', () => { look.mood = b.dataset.mood; saveLook(); refresh(); }));
+  root.querySelectorAll('[data-motion]').forEach((b) => b.addEventListener('click', () => { look.motion = b.dataset.motion; saveLook(); refresh(); }));
+  root.querySelector('[data-calm]')?.addEventListener('change', (e) => { look.calmReading = e.target.checked; saveLook(); });
+}
+function openMoodSheet() {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal mood-modal';
+  overlay.innerHTML = `<div class="modal-card mood-card"><div class="mood-head"><h3>Pick a mood</h3><button class="icon-btn" data-close aria-label="Close">✕</button></div>${lookPicker()}</div>`;
+  document.body.append(overlay);
+  bindLookPicker(overlay);
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onEsc); window.removeEventListener('hashchange', close); };
+  window.addEventListener('hashchange', close);
+  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onEsc);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay || e.target.closest('[data-close]')) close(); });
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-mood-open]')) openMoodSheet(); });
+
 // ---------- start ----------
 (async function main() {
+  applyLook();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js').catch(() => {});
   await loadAll();
   route();

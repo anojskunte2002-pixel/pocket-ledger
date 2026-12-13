@@ -50,6 +50,7 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Today:** reading minutes fill in from the reader timer (type your own to override). Add practice minutes, questions attempted and correct, and a note. Log each video with its subject, module, lesson and minutes. Everything saves as you type.
 - **Calendar:** each day shows its total time and a reading / video / practice bar. Tap a day to see or edit it.
 - **OneNote:** on a module page tap *Link my OneNote page*. In OneNote use **⋯ → Copy Link to Page** and paste it. After that, *Open my notes* jumps to that page.
+- **✦ Mood** (top right, also in Settings): pick a background — Paper, Nebula, Aurora, Galaxy, Warp, Star rain, Firefly forest, Neon veins or Glow shore. *Moving / Slow / Still* sets the animation; by default it dims and slows while you read. The page itself stays white so it's easy to read. Saved on this iPad only.
 - **Settings → Save backup file** about once a week. Keep the file in iCloud Drive. *Restore* brings everything back on a new iPad.
 
 ## For whoever maintains this
