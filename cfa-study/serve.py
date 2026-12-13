@@ -75,7 +75,7 @@ def book_files():
     for root, dirs, files in os.walk(parent):
         rel = os.path.relpath(root, parent)
         depth = 0 if rel == '.' else rel.count(os.sep) + 1
-        dirs[:] = [d for d in dirs if not d.startswith('.') and os.path.join(root, d) != HERE and depth < 1]
+        dirs[:] = [d for d in dirs if not d.startswith('.') and os.path.join(root, d) != HERE and depth < 2]
         for f in files:
             p = os.path.join(root, f)
             if f.startswith('.') or not looks_like_book(p, f):
@@ -166,7 +166,7 @@ try:
             print(f'Books found in a-Shell\'s folder: {len(found)}' + ''.join(f'\n  - {b["name"]}' for b in found), flush=True)
         except Exception as e:
             print('Could not look for books:', e, flush=True)
-        print('Keep a-Shell open (or side by side with the app) while you import.', flush=True)
+        print('Now switch straight to the app: new books are imported by themselves within a few seconds.', flush=True)
         httpd.serve_forever()
 except OSError:
     print('The Study Journal server is already running. Open the Study Journal app.', flush=True)

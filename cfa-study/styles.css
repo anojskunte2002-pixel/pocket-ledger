@@ -544,3 +544,8 @@ body.dark .copy-msg.ok { color: #7bd69a; }
 a.tool, a.mood-btn { text-decoration: none; display: inline-flex; align-items: center; }
 .ai-btn { margin-right: .4rem; }
 @media (max-width: 900px) { .mood-btn-text { display: none; } }
+
+/* ---------- drag a book in; new version ready ---------- */
+.drop-tip { margin: .5rem 0 0; }
+body.drop-on::after { content: 'Drop the book here to import it'; position: fixed; inset: .8rem; z-index: 60; display: grid; place-items: center; border: 3px dashed #2f6fdb; border-radius: 18px; background: rgba(47, 111, 219, .12); color: #1d3f86; font: 600 1.3rem var(--sans); pointer-events: none; }
+.update-bar { position: fixed; left: 50%; bottom: calc(5.2rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: .7rem; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: .55rem .8rem; box-shadow: 0 6px 24px rgba(0,0,0,.15); font-size: .9rem; }

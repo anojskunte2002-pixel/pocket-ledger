@@ -33,6 +33,8 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Import all new books in one go; subjects listed in curriculum order | Done |
 | a-Shell starts the server by itself when opened (via `~/Documents/.profile`) | Done |
 | Pen (4 colours), eraser, undo, and a lined writing space under each item | Done |
+| Fast start: the app opens from the iPad's own copy (never waits for a-Shell); updates install in the background and reload at a quiet moment | Done |
+| New books in a-Shell's folder import by themselves; drag and drop from Files | Done |
 | Whole-page reading: the real book page with a box round the paragraph; the box moves on as you tick items off | Done |
 | ChatGPT buttons: open ChatGPT from any screen, or with the current paragraph and an "explain this" question |  Done |
 | Copy a paragraph's text (all or chosen lines, optionally with the solution or an "explain this" question) to paste into ChatGPT | Done |
@@ -82,7 +84,10 @@ The app has to be served over HTTPS once so Safari can install it. After that it
 - **Progress:** pick your exam date and revision weeks. It shows days left, whether your last-7-day pace finishes reading in time, a progress-vs-plan chart, hours per week, all 10 subjects, when you study best, accuracy and reading speed. Tap or hover any chart for details.
 - **Settings → Export (CSV):** four spreadsheet files (Numbers, Excel or Notion).
 - **No typing in a-Shell:** the first run of `serve.py` adds two lines to `~/Documents/.profile`, which a-Shell runs every time it opens a window. From then on, opening a-Shell starts the server (and installs any newer zip). It skips starting a second copy if one is already running. Delete those two lines to turn it off.
-- **Importing on the iPad:** the iPad's file picker often refuses files from iCloud or other apps. Instead, move the `.pdf` / `.cnote` files into *On My iPad › a-Shell* (or a folder inside it, e.g. `a-Shell/books`). While `serve.py` is running, the app lists them with an **Import** button. `serve.py` only hands out `.pdf` and `.cnote` files from there.
+- **Importing on the iPad** (three ways):
+  1. **a-Shell's folder (recommended):** move the `.pdf` / `.cnote` files into *On My iPad › a-Shell* (or up to two folders inside it, e.g. `a-Shell/books/L2`). Open a-Shell, then switch straight to the app: new books are **imported by themselves** within a few seconds. (iOS pauses a-Shell soon after you leave it, so the app grabs them right away. If it says a-Shell isn't answering, put a-Shell and the app side by side and tap *Check again*.) A file that couldn't be imported isn't retried by itself; its *Import* button is still there.
+  2. **Drag and drop:** open the Files app next to the Study Journal and drag the book onto it.
+  3. **Import … from Files:** the iPad's file picker. It sometimes refuses files from iCloud or other apps; the app now tries three ways to read the file before giving up.
 - **Search:** tap ⌕ Search (or press `/`). Every word must appear; use quotes for a phrase. Tap a result to open that paragraph.
 - **OneNote:** on a subject's page, open *My OneNote notes* and paste each module's *Copy Link to Page* link (and the subject's *Copy Link to Section*). In the reader, 📓 opens the closest one: this part → this module → whole subject. ✎ next to it links a single part.
 - **Updating in a-Shell:** save the new `study-journal-ipad.zip` into a-Shell's folder (choose *Replace*) and run `python3 ~/Documents/study-journal/serve.py` from anywhere. It installs the newest zip, restarts itself on the new code, and prints the books it found. If an old copy ever refuses to update, this one line always installs the newest zip and starts it:

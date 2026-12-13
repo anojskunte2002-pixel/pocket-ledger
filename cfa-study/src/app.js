@@ -35,7 +35,9 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 const pkey = (sid, itemId) => `${sid}/${itemId}`;
 const CHATGPT = 'https://chatgpt.com/';
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
-const APP_VERSION = '2026-12-13k (ChatGPT buttons)';
+const DEVICE_ONLY = new Set(['bookIndex', 'autoTried']); // about the books on this iPad: not in backups
+const backupRows = (st, rows) => (st === 'meta' ? rows.filter((r) => !DEVICE_ONLY.has(r.key)) : rows);
+const APP_VERSION = '2026-12-13l (fast start, auto import, drag & drop)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -66,6 +68,14 @@ function indexSubject(rec) {
 
 async function loadAll() {
   const subs = await db.all('subjects');
+  // Older versions kept a second copy of every tree inside the subject, which doubled the time to open the
+  // app. Move it to its own store once.
+  for (const sub of subs) {
+    if (!sub.origTree) continue;
+    await db.put('origs', { id: sub.id, tree: sub.origTree });
+    delete sub.origTree;
+    await db.put('subjects', sub);
+  }
   subs.sort((a, b) => (a.order ?? curriculumOrder(a.title)) - (b.order ?? curriculumOrder(b.title)) || a.title.localeCompare(b.title));
   state.subjects = new Map(subs.map((s) => [s.id, indexSubject(s)]));
   const prog = await db.all('progress');
@@ -223,11 +233,25 @@ async function viewHome() {
 
 function importButton(label = 'Import a book') {
   return `<div class="ashell-books" data-ashell-books></div>
-    <label class="btn file-btn">${esc(label)} from Files…<input type="file" hidden data-import></label>`;
+    <label class="btn file-btn">${esc(label)} from Files…<input type="file" hidden data-import></label>
+    <p class="muted small drop-tip">Or drag a book onto this screen from the Files app (open Files next to this app).</p>`;
 }
 
+// The names of the imported books, kept in a small list so checking them doesn't load every PDF.
+async function bookIndex() {
+  let idx = await db.meta('bookIndex');
+  if (!Array.isArray(idx)) { idx = await db.pick('books', (b) => ({ id: b.id, title: b.title })); await db.meta('bookIndex', idx); }
+  return idx;
+}
+const setBookIndex = async (fn) => db.meta('bookIndex', fn(await bookIndex()));
+
 // Books sitting in a-Shell's folder, offered by serve.py. This avoids the iPad's file picker entirely.
-async function aShellBooks() {
+let abInflight = null;
+function aShellBooks() { // one request at a time; a paused a-Shell counts as not answering after 2.5 s
+  abInflight ||= aShellBooksNow().finally(() => setTimeout(() => { abInflight = null; }, 300));
+  return abInflight;
+}
+async function aShellBooksNow() {
   try {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 2500);
     const r = await fetch('./_books', { cache: 'no-store', signal: ctl.signal });
@@ -237,15 +261,15 @@ async function aShellBooks() {
     return Array.isArray(list) ? list : null;
   } catch { return null; }
 }
-async function fillAShellBooks() {
+async function fillAShellBooks(list) {
   const boxes = [...app.querySelectorAll('[data-ashell-books]')];
   if (!boxes.length) return;
-  const list = await aShellBooks();
-  const have = new Set((await db.all('books')).map((b) => b.title));
+  if (list === undefined) list = await aShellBooks();
+  const have = new Set((await bookIndex()).map((b) => b.title));
   const fresh = (list || []).filter((b) => !have.has(b.name));
   const again = '<button class="btn small" data-ab-again>Check again</button>';
   const html = list == null
-    ? `<p class="muted small"><b>a-Shell isn't answering.</b> Just open a-Shell (it starts the journal by itself), then come straight back here. This list refreshes on its own. If nothing appears, close a-Shell fully and open it again. ${again}</p>`
+    ? `<p class="muted small"><b>a-Shell isn't answering.</b> Open a-Shell, then come straight back: new books in its folder are imported by themselves. If nothing happens, close a-Shell fully and open it again, or drag the book in from the Files app. ${again}</p>`
     : !list.length
       ? `<p class="muted small">No books in a-Shell's folder yet. In the Files app, select your <b>.cnote</b> or PDF files → <b>Move</b> (or Copy) → <b>On My iPad › a-Shell</b>. ${again}</p>`
       : `<div class="eyebrow">Books in a-Shell's folder</div>${fresh.length > 1 ? `<button class="btn primary ab-all" data-ab-all>Import all ${fresh.length} new books</button>` : ''}<ul class="ab-list">${list.map((b) => `<li><span class="grow"><b>${esc(b.name)}</b> <span class="muted small">${(b.size / 1048576).toFixed(1)} MB</span></span>
@@ -263,43 +287,87 @@ function aShellSource(path, name) {
     name,
     read: async () => {
       let r;
-      try { r = await fetch(`./_books/${path.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' }); } catch { r = { ok: false }; }
-      if (!r.ok) throw Object.assign(new Error('a-Shell could not hand over this file. Open a-Shell (it starts by itself), come straight back and tap Import again.'), { friendly: true });
-      return new Uint8Array(await r.arrayBuffer());
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 120000); // a-Shell paused mid-way
+      try {
+        try { r = await fetch(`./_books/${path.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store', signal: ctl.signal }); } catch { r = { ok: false }; }
+        if (!r.ok) throw Object.assign(new Error('a-Shell could not hand over this file. Open a-Shell (it starts by itself), come straight back and tap Import again, or drag the book in from the Files app.'), { friendly: true });
+        return new Uint8Array(await r.arrayBuffer());
+      } catch (e) {
+        if (e.friendly) throw e;
+        throw Object.assign(new Error('a-Shell stopped while handing over this file (iPad paused it). Open a-Shell, come straight back and tap Import again.'), { friendly: true });
+      } finally { clearTimeout(t); }
     },
   };
 }
 
-// Coming back from a-Shell to the app: look for books again.
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') fillAShellBooks(); });
-window.addEventListener('pageshow', () => fillAShellBooks());
+// Whenever a-Shell answers (app opened, or coming back from a-Shell), new books in its folder are imported
+// straight away, while a-Shell is still awake. A book that couldn't be imported isn't tried again by itself.
+let importing = false;
+async function checkAShell() {
+  const list = await aShellBooks();
+  fillAShellBooks(list);
+  if (!list?.length || importing || document.querySelector('.modal')) return;
+  const have = new Set((await bookIndex()).map((b) => b.title));
+  const tried = (await db.meta('autoTried')) || {};
+  const fresh = list.filter((b) => !have.has(b.name) && tried[b.name] !== b.size);
+  if (!fresh.length) return;
+  for (const b of fresh) tried[b.name] = b.size;
+  await db.meta('autoTried', tried);
+  await importAll(fresh.map((b) => aShellSource(b.path, b.name)), { found: true });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkAShell(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) checkAShell(); });
 
 function bindImport() {
   fillAShellBooks();
   app.querySelectorAll('[data-import]').forEach((inp) => inp.addEventListener('change', async () => {
     const file = inp.files[0];
-    if (file) await runImport({ name: file.name, read: () => readFileBytes(file), file });
     inp.value = '';
+    if (!file) return;
+    const bytes = readFileBytes(file); // start reading at once, while the iPad still holds the file for us
+    bytes.catch(() => {});
+    await runImport({ name: file.name, read: () => bytes, file });
   }));
 }
 
-// Reads a picked file. If the iPad can't hand it over (often a file still in iCloud, Drive or OneDrive),
-// tries a second way, then explains what to do instead of showing a bare error.
+// Drag a book from the Files app (side by side with this app) onto any screen to import it.
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+document.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; document.body.classList.add('drop-on'); });
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('drop-on'); });
+document.addEventListener('drop', (e) => {
+  document.body.classList.remove('drop-on');
+  const files = [...(e.dataTransfer?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  if (importing || document.querySelector('.modal')) return;
+  if (files.length === 1) {
+    const bytes = readFileBytes(files[0]); bytes.catch(() => {});
+    runImport({ name: files[0].name, read: () => bytes, file: files[0] });
+  } else importAll(files.map((f) => ({ name: f.name, read: () => readFileBytes(f), file: f })));
+});
+
+// Reads a picked or dropped file. The iPad sometimes refuses one way (often for a file still in iCloud,
+// Drive or OneDrive), so three ways are tried, then it explains what to do instead of a bare error.
 async function readFileBytes(file) {
-  try { return new Uint8Array(await file.arrayBuffer()); } catch (e1) {
-    try {
-      return await new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(new Uint8Array(r.result)); r.onerror = () => fail(r.error); r.readAsArrayBuffer(file); });
-    } catch (e2) {
-      const err = new Error(`The iPad wouldn't hand this file over (${(e2 || e1)?.name || 'read error'}). Use the a-Shell way instead: in the Files app move or copy the file into On My iPad › a-Shell (once), keep a-Shell running, and it appears in the list above the button with its own Import button.`);
-      err.friendly = true; throw err;
-    }
-  }
+  const errs = [];
+  try { return new Uint8Array(await file.arrayBuffer()); } catch (e) { errs.push(e); }
+  try { // in pieces
+    const out = new Uint8Array(file.size), step = 4 << 20;
+    for (let o = 0; o < file.size; o += step) out.set(new Uint8Array(await file.slice(o, o + step).arrayBuffer()), o);
+    return out;
+  } catch (e) { errs.push(e); }
+  try {
+    return await new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(new Uint8Array(r.result)); r.onerror = () => fail(r.error); r.readAsArrayBuffer(file); });
+  } catch (e) { errs.push(e); }
+  const err = new Error(`The iPad wouldn't hand this file over (${errs.map((x) => x?.name || 'read error').join(', ')}). Two other ways: drag the file onto this app from the Files app, or move it into On My iPad › a-Shell and open a-Shell once; the app then imports it by itself.`);
+  err.friendly = true; throw err;
 }
 
 // Imports one book and saves it. Throws on failure. Returns the ids of the subjects it held.
 async function importOne(src, setP) {
-  const raw = await src.read();
+  let raw = await src.read();
   const pdfBytes = extractPdf(raw);
+  raw = null; // a .cnote zip can be large; only the PDF inside is kept
   setP(0.02, 'Finding learning modules, paragraphs and examples…');
   const doc = await openPdf(pdfBytes);
   try {
@@ -307,12 +375,13 @@ async function importOne(src, setP) {
     const bookId = `book-${slug(result.subjects.map((s) => s.title).join('-'))}`;
     await db.put('books', { id: bookId, title: src.name, pdf: pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength), importedAt: new Date().toISOString(), pageSize: result.pageSize });
     state.docs.delete(bookId);
+    await setBookIndex((idx) => [...idx.filter((b) => b.title !== src.name), { id: bookId, title: src.name }]); // every file name a book came from
     const ids = [];
     for (const tree of result.subjects) {
       const id = slug(tree.title);
-      const origTree = structuredClone(tree);
+      await db.put('origs', { id, tree });
       applyOps(tree, (await db.meta(`edits:${id}`)) || []);
-      await db.put('subjects', { id, bookId, title: tree.title, tree, origTree, importedAt: new Date().toISOString() });
+      await db.put('subjects', { id, bookId, title: tree.title, tree, importedAt: new Date().toISOString() });
       ids.push(id);
     }
     return ids;
@@ -320,6 +389,11 @@ async function importOne(src, setP) {
 }
 
 async function runImport(src) {
+  if (importing) return;
+  importing = true;
+  try { await runImportNow(src); } finally { importing = false; }
+}
+async function runImportNow(src) {
   const file = src.file || { name: src.name, size: '', type: '' };
   const overlay = document.createElement('div');
   overlay.className = 'modal';
@@ -341,10 +415,15 @@ async function runImport(src) {
 }
 
 // Imports several books one after another. One bad file doesn't stop the rest.
-async function importAll(srcs) {
+async function importAll(srcs, opts = {}) {
+  if (importing) return;
+  importing = true;
+  try { await importAllNow(srcs, opts); } finally { importing = false; }
+}
+async function importAllNow(srcs, { found = false } = {}) {
   const overlay = document.createElement('div');
   overlay.className = 'modal';
-  overlay.innerHTML = `<div class="modal-card"><h3 data-head>Importing ${srcs.length} books</h3><p class="small" data-name></p><p class="muted small" data-msg>Starting…</p>${bar(0, 1)}<p class="muted small">Keep a-Shell open until this finishes.</p></div>`;
+  overlay.innerHTML = `<div class="modal-card"><h3 data-head>${found ? `Found ${srcs.length === 1 ? 'a new book' : `${srcs.length} new books`} in a-Shell's folder` : `Importing ${srcs.length} books`}</h3><p class="small" data-name></p><p class="muted small" data-msg>Starting…</p>${bar(0, 1)}<p class="muted small">Keep a-Shell open until this finishes.</p></div>`;
   document.body.appendChild(overlay);
   const ok = [], failed = [];
   for (let k = 0; k < srcs.length; k++) {
@@ -724,7 +803,8 @@ async function viewReader(sid, itemId) {
 }
 
 // ---------- edit mode (join / split) ----------
-const subjectRecord = (rec) => ({ id: rec.id, bookId: rec.bookId, title: rec.title, tree: rec.tree, origTree: rec.origTree, importedAt: rec.importedAt, order: rec.order });
+const subjectRecord = (rec) => ({ id: rec.id, bookId: rec.bookId, title: rec.title, tree: rec.tree, importedAt: rec.importedAt, order: rec.order });
+const origOf = async (rec) => (await db.get('origs', rec.id))?.tree;
 async function saveSubject(rec) {
   await db.put('subjects', subjectRecord(rec));
   state.subjects.set(rec.id, indexSubject(rec));
@@ -750,7 +830,7 @@ async function moveMarks(sid, fromId, toId, test = () => true, movePad = false) 
 }
 async function doEdit(sid, op) {
   const rec = state.subjects.get(sid);
-  if (!rec.origTree) rec.origTree = structuredClone(rec.tree); // books imported before edit mode existed
+  if (!(await db.get('origs', rec.id))) await db.put('origs', { id: rec.id, tree: structuredClone(rec.tree) }); // books imported before edit mode existed
   const res = applyOp(rec.tree, op);
   if (!res) { alert("That edit couldn't be made here."); return false; }
   recount(rec.tree);
@@ -771,12 +851,13 @@ async function undoEdit(sid) {
   const rec = state.subjects.get(sid);
   const ops = (await db.meta(`edits:${sid}`)) || [];
   const last = ops.pop();
-  if (!last || !rec.origTree) return;
+  const orig = await origOf(rec);
+  if (!last || !orig) return;
   if (last.type === 'split') {
     await moveMarks(sid, last.newId, last.id, () => true, true);
     if (isDone(sid, last.newId)) await setDone(sid, last.newId, false);
   }
-  rec.tree = structuredClone(rec.origTree);
+  rec.tree = orig;
   applyOps(rec.tree, ops);
   await db.meta(`edits:${sid}`, ops);
   await saveSubject(rec);
@@ -1135,9 +1216,9 @@ async function viewSettings() {
   app.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
     const s = state.subjects.get(b.dataset.remove);
     if (!confirm(`Remove ${s.title} from this iPad? Your ticks and highlights stay, so importing it again brings them back.`)) return;
-    await db.del('subjects', s.id);
+    await db.del('subjects', s.id); await db.del('origs', s.id);
     const others = [...state.subjects.values()].filter((x) => x.bookId === s.bookId && x.id !== s.id);
-    if (!others.length) await db.del('books', s.bookId);
+    if (!others.length) { await db.del('books', s.bookId); await setBookIndex((idx) => idx.filter((x) => x.id !== s.bookId)); }
     await loadAll(); route();
   }));
   app.querySelector('[data-notion]').addEventListener('click', async () => {
@@ -1146,7 +1227,7 @@ async function viewSettings() {
   });
   app.querySelector('[data-backup]').addEventListener('click', async () => {
     const data = { app: 'cfa-study-journal', version: 1, savedAt: new Date().toISOString() };
-    for (const st of BACKUP_STORES) data[st] = await db.all(st);
+    for (const st of BACKUP_STORES) data[st] = backupRows(st, await db.all(st));
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     if (await saveFiles([{ name: `cfa-study-backup-${today()}.json`, blob, type: 'application/json' }], 'Study Journal backup')) await db.meta('lastBackup', new Date().toISOString());
   });
@@ -1157,7 +1238,7 @@ async function viewSettings() {
       const data = JSON.parse(await file.text());
       if (data.app !== 'cfa-study-journal') throw new Error('This is not a backup from this app.');
       if (!confirm('Restore this backup? It merges into what is already on this iPad.')) return;
-      for (const st of BACKUP_STORES) for (const row of data[st] || []) await db.put(st, row);
+      for (const st of BACKUP_STORES) for (const row of backupRows(st, data[st] || [])) await db.put(st, row);
       await loadAll();
       alert('Backup restored.');
       route();
@@ -1544,9 +1625,28 @@ async function viewProgress() {
 }
 
 // ---------- start ----------
+// A new version was installed in the background (a-Shell served a newer app). Reload at a quiet moment.
+function newVersionReady() {
+  const quiet = !importing && !document.querySelector('.modal') && !document.activeElement?.matches('input, textarea')
+    && ['', '#', '#/', '#/settings'].includes(location.hash);
+  if (quiet) { location.reload(); return; }
+  if (document.querySelector('.update-bar')) return;
+  const bar = document.createElement('div');
+  bar.className = 'update-bar';
+  bar.innerHTML = 'A new version of the app is ready. <button class="btn small primary">Reload</button>';
+  bar.querySelector('button').onclick = () => location.reload();
+  document.body.appendChild(bar);
+}
 (async function main() {
   applyLook();
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    let firstSetup = !navigator.serviceWorker.controller; // the very first install takes over once; that's not an update
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (firstSetup) { firstSetup = false; return; } newVersionReady(); });
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
   await loadAll();
   route();
+  checkAShell();
 })();

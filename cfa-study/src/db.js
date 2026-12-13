@@ -2,10 +2,11 @@
 // Nothing is sent anywhere.
 
 const DB_NAME = 'cfa-study';
-const VERSION = 2;
+const VERSION = 3;
 const STORES = {
   books: 'id',       // { id, title, pdf: ArrayBuffer, importedAt }
   subjects: 'id',    // { id, bookId, title, tree }
+  origs: 'id',       // { id: subject id, tree }: the tree as imported, before your joins and splits (read only when editing)
   progress: 'key',   // { key: subjectId/itemId, subjectId, itemId, doneAt }
   highlights: 'key', // { key: subjectId/itemId, marks: [{ page, y0, y1, x0, x1, color }] }
   days: 'date',      // { date: YYYY-MM-DD, readingSec, readingBySubject, readingMin, practiceMin, qAttempted, qCorrect, note }
@@ -53,6 +54,12 @@ export const db = {
   put: (store, value) => tx(store, 'readwrite', (st) => reqP(st.put(value))),
   del: (store, key) => tx(store, 'readwrite', (st) => reqP(st.delete(key))),
   all: (store) => tx(store, 'readonly', (st) => reqP(st.getAll())),
+  // one value at a time through fn, keeping only what fn returns (e.g. book titles without their PDFs)
+  pick: (store, fn) => tx(store, 'readonly', (st) => new Promise((res, rej) => {
+    const out = []; const r = st.openCursor();
+    r.onsuccess = () => { const c = r.result; if (!c) return res(out); out.push(fn(c.value)); c.continue(); };
+    r.onerror = () => rej(r.error);
+  })),
   clear: (store) => tx(store, 'readwrite', (st) => reqP(st.clear())),
   byIndex: (store, index, value) => tx(store, 'readonly', (st) => reqP(st.index(index).getAll(value))),
   async meta(key, value) {
