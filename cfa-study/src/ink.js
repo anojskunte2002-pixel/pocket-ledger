@@ -76,9 +76,12 @@ function holdTouches(el, env, active) {
 }
 
 // ---------- on the page ----------
+// ctx.targetAt(p) (book view): which paragraph a new mark belongs to, as { rec, boxes } (boxes: its lines on this page).
+// Returns a function that unhooks the page (for pages scrolled far away).
 export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
-  const { reg, x0, scale, cssScale, boxes, rec } = ctx;
-  const all = [rec, ...(ctx.others || [])]; // others: the other paragraphs on this page (whole-page view)
+  const { reg, x0, scale, cssScale, rec } = ctx;
+  const all = [rec, ...(ctx.others || [])]; // others: the other paragraphs on this page (whole-page and book view)
+  const targetAt = ctx.targetAt || (() => ({ rec, boxes: ctx.boxes }));
   for (const r of all) { r.ink ||= []; r.marks ||= []; }
   const gh = hlCanvas.getContext('2d'), gi = inkCanvas.getContext('2d');
   const map = ([x, y]) => [(x - x0) * scale, (y - reg.y0) * scale];
@@ -94,14 +97,15 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
   };
   for (const r of all) addPainter(r, paint);
   paint();
+  const detach = () => { for (const r of all) painters.get(r)?.delete(paint); };
   const toPage = (e) => { const r = wrap.getBoundingClientRect(); return { x: x0 + (e.clientX - r.left) / cssScale, y: reg.y0 + (e.clientY - r.top) / cssScale, page: reg.page }; };
   wrap._toPage = toPage;
-  const lineAt = (y) => {
+  const lineAt = (y, boxes) => {
     let best = -1, bestD = 1e9;
     boxes.forEach((b, i) => { const d = y < b[1] ? b[1] - y : y > b[2] ? y - b[2] : 0; if (d < bestD) { bestD = d; best = i; } });
     return bestD < 10 ? best : -1;
   };
-  const marksBetween = (a, b) => {
+  const marksBetween = (a, b, boxes) => {
     let [s, e] = a.line <= b.line ? [a, b] : [b, a];
     if (s.line === e.line && s.x > e.x) [s, e] = [e, s];
     const out = [];
@@ -133,16 +137,19 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
     const tool = toolFor(e, env, false);
     if (!tool) return;
     const p = toPage(e);
+    const t = tool === 'eraser' ? { rec } : targetAt(p);
+    if (!t?.rec) return;
     if (tool === 'highlight') {
-      const line = lineAt(p.y);
+      const boxes = t.boxes || [];
+      const line = lineAt(p.y, boxes);
       if (line < 0) return;
-      const hit = rec.marks.findIndex((m) => m.page === reg.page && p.y >= m.y0 && p.y <= m.y1 && p.x >= m.x0 && p.x <= m.x1);
-      act = { tool, line, x: p.x, hit, moved: false };
+      const hit = t.rec.marks.findIndex((m) => m.page === reg.page && p.y >= m.y0 && p.y <= m.y1 && p.x >= m.x0 && p.x <= m.x1);
+      act = { tool, rec: t.rec, boxes, line, x: p.x, hit, moved: false };
     } else if (tool === 'pen') {
       live = { page: reg.page, color: env.state.penColor, w: PAGE_PEN_W, pts: [[+p.x.toFixed(1), +p.y.toFixed(1)]] };
-      act = { tool };
+      act = { tool, rec: t.rec };
     } else {
-      act = { tool, before: new Map(), last: [p.x, p.y] };
+      act = { tool, rec, before: new Map(), last: [p.x, p.y] };
       if (erase(p, act)) paint();
     }
     e.preventDefault();
@@ -151,10 +158,10 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
   wrap.addEventListener('pointermove', (e) => {
     if (!act) return;
     if (act.tool === 'highlight') {
-      const p = toPage(e), line = lineAt(p.y);
+      const p = toPage(e), line = lineAt(p.y, act.boxes);
       if (line < 0) return;
       if (Math.abs(p.x - act.x) > 4 || line !== act.line) act.moved = true;
-      preview = marksBetween(act, { line, x: p.x }); paint();
+      preview = marksBetween(act, { line, x: p.x }, act.boxes); paint();
     } else if (act.tool === 'pen') {
       for (const ev of points(e)) { const p = toPage(ev); live.pts.push([+p.x.toFixed(1), +p.y.toFixed(1)]); }
       paint();
@@ -169,24 +176,28 @@ export function attachInk(wrap, hlCanvas, inkCanvas, ctx, env) {
   const finish = async () => {
     if (!act) return;
     const a = act; act = null;
+    const tr = a.rec; // the record this change is filed under (its undo step too)
     let changed = false;
     if (a.tool === 'highlight') {
-      if (!a.moved && a.hit >= 0) { remember(rec); rec.marks.splice(a.hit, 1); changed = true; }
-      else if (preview?.length) { remember(rec); rec.marks.push(...preview); changed = true; }
+      if (!a.moved && a.hit >= 0) { remember(tr); tr.marks.splice(a.hit, 1); changed = true; }
+      else if (preview?.length) { remember(tr); tr.marks.push(...preview); changed = true; }
       preview = null;
     } else if (a.tool === 'pen') {
-      remember(rec); rec.ink.push(live); live = null; changed = true;
+      remember(tr); tr.ink.push(live); live = null; changed = true;
     } else if (a.before.size) {
-      pushStep(rec, [...a.before]);
-      for (const r of a.before.keys()) { if (r !== rec) await env.save(r); repaintAll(r); }
-      changed = a.before.has(rec);
+      pushStep(tr, [...a.before]);
+      env.onStep?.(tr);
+      for (const r of a.before.keys()) { if (r !== tr) await env.save(r); repaintAll(r); }
+      changed = a.before.has(tr);
       if (!changed) env.onChange?.();
     }
+    if (changed && a.tool !== 'eraser') env.onStep?.(tr);
     paint();
-    if (changed) { await env.save(rec); env.onChange?.(); }
+    if (changed) { await env.save(tr); env.onChange?.(); }
   };
   wrap.addEventListener('pointerup', finish);
   wrap.addEventListener('pointercancel', () => { if (act?.tool === 'eraser') return finish(); act = null; live = null; preview = null; paint(); });
+  return detach;
 }
 
 // ---------- the writing space ----------
@@ -210,7 +221,8 @@ export function mountPad(box, rec, env) {
     g.clearRect(0, 0, cv.width, cv.height);
     for (const s of [...rec.pad.strokes, ...(live ? [live] : [])]) stroke(g, s.pts, map, s.w * k(), PEN_COLORS[s.color] || PEN_COLORS.ink);
   };
-  addPainter(rec, () => { size(); paint(); });
+  const repaint = () => { size(); paint(); };
+  addPainter(rec, repaint);
   size(); paint();
   const onResize = () => { size(); paint(); };
   window.addEventListener('resize', onResize);
@@ -240,6 +252,7 @@ export function mountPad(box, rec, env) {
     if (a.tool === 'pen') { remember(rec); rec.pad.strokes.push(live); live = null; }
     else if (a.changed) pushStep(rec, [[rec, a.before]]);
     else return;
+    env.onStep?.(rec);
     // Writing near the bottom? Add room automatically.
     const lowest = Math.max(0, ...rec.pad.strokes.flatMap((s) => s.pts.map((q) => q[1])));
     if (lowest > rec.pad.h - 120) { rec.pad.h += PAD_GROW; size(); }
@@ -251,7 +264,7 @@ export function mountPad(box, rec, env) {
   box.querySelector('[data-pad-more]').addEventListener('click', async () => { rec.pad.h += PAD_GROW; size(); paint(); await env.save(rec); });
   box.querySelector('[data-pad-clear]').addEventListener('click', async () => {
     if (!rec.pad.strokes.length || !confirm('Clear everything written in this writing space?')) return;
-    remember(rec); rec.pad.strokes = []; rec.pad.h = PAD_START_H; size(); paint(); await env.save(rec); env.onChange?.();
+    remember(rec); env.onStep?.(rec); rec.pad.strokes = []; rec.pad.h = PAD_START_H; size(); paint(); await env.save(rec); env.onChange?.();
   });
-  return () => window.removeEventListener('resize', onResize);
+  return () => { window.removeEventListener('resize', onResize); painters.get(rec)?.delete(repaint); };
 }

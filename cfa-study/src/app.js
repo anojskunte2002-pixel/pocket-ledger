@@ -1,5 +1,5 @@
 import { db, askPersistence } from './db.js';
-import { extractPdf, openPdf, renderPage } from './pdf.js';
+import { extractPdf, openPdf, renderPage, clearPageCache } from './pdf.js';
 import { importBook } from './importer.js';
 import { MOODS, moodById, startSky, drawThumb } from './sky.js';
 import { applyOp, applyOps, recount } from './edit.js';
@@ -37,7 +37,7 @@ const CHATGPT = 'https://chatgpt.com/';
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
 const DEVICE_ONLY = new Set(['bookIndex', 'autoTried']); // about the books on this iPad: not in backups
 const backupRows = (st, rows) => (st === 'meta' ? rows.filter((r) => !DEVICE_ONLY.has(r.key)) : rows);
-const APP_VERSION = '2026-12-13l (fast start, auto import, drag & drop)';
+const APP_VERSION = '2026-12-26m (book view, save as PDF)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -142,6 +142,7 @@ const routes = [
   [/^#\/s\/([^/]+)\/([^/]+)$/, viewModule],
   [/^#\/r\/([^/]+)\/(.+)$/, viewReader],
   [/^#\/h\/([^/]+)\/([^/]+)$/, viewHighlights],
+  [/^#\/b\/([^/?]+)(?:\/([^/?]+))?(?:\?p=(\d+))?$/, viewBook],
   [/^#\/settings$/, viewSettings],
   [/^#\/search(?:\/(.*))?$/, (q) => viewSearch(q || '')],
   [/^#\/progress$/, viewProgress],
@@ -157,6 +158,7 @@ async function route() {
   routeSeq++;
   if (leaveView) { leaveView(); leaveView = null; }
   const h = decodeURIComponent(location.hash || '#/');
+  if (!/^#\/[rb]\//.test(h)) state.bookReturn = null; // left the book and its paragraphs: the reader's ← goes to the module again
   for (const [rx, fn] of routes) {
     const m = h.match(rx);
     if (m) {
@@ -514,7 +516,7 @@ async function viewSubject(sid) {
   const linked = modLinks.filter(Boolean).length + (subjLink ? 1 : 0);
   const noteRow = (label, url, attrs) => `<li><span class="grow">${label}</span>${url ? noteAnchor(url, 'Open ↗', 'btn small') : '<span class="muted small">not linked</span>'}<button class="btn small" ${attrs}>${url ? 'Change' : 'Link'}</button></li>`;
   app.innerHTML = shell(`<div class="module-head"><div><h1>${esc(rec.title)}</h1><p class="muted">${countsLine(rec.tree.counts)}</p></div>
-      <div class="module-actions">${subjLink ? noteAnchor(subjLink, '📓 Open my notes ↗') : ''}</div></div>
+      <div class="module-actions"><a class="btn primary" href="#/b/${sid}" title="Scroll the whole book with all your highlights, pen marks and notes">📖 Read as a book</a>${subjLink ? noteAnchor(subjLink, '📓 Open my notes ↗') : ''}</div></div>
     <div class="list">${rows}</div>
     <details class="card notes-links" ${!linked || state.notesOpen === sid ? 'open' : ''}><summary><h3>📓 My OneNote notes</h3><span class="muted small">${linked} of ${rec.tree.modules.length + 1} linked</span></summary>
       <p class="muted small">Link each module’s OneNote page once. Then <b>📓 My notes</b> shows on the module and inside the reader, so one tap takes you from any paragraph to your notes. You can also link a single part from inside the reader.</p>
@@ -571,6 +573,7 @@ async function viewModule(sid, mid) {
       <p class="muted">${countsLine(m.counts)} · ${d} of ${items.length} done</p></div>
       <div class="module-actions">
         ${firstOpen ? `<a class="btn primary" href="#/r/${sid}/${encodeURIComponent(firstOpen.id)}">${d ? 'Continue' : 'Start reading'} →</a>` : ''}
+        <a class="btn" href="#/b/${sid}/${mid}" title="This module as the book, with all your highlights, pen marks and notes">📖 Book view</a>
         <a class="btn" href="#/h/${sid}/${mid}">My highlights &amp; writing${hl ? ` (${hl})` : ''}</a>
         ${noteUrl ? `${noteAnchor(noteUrl, links.module ? '📓 Open my notes ↗' : '📓 Subject notes ↗')}<button class="btn small" data-onenote title="Change OneNote link">✎</button>`
           : `<button class="btn" data-onenote>📓 Link my OneNote page</button>`}
@@ -638,9 +641,10 @@ async function viewReader(sid, itemId) {
   const note = closestNote(await noteLinks(sid, f.module.id, f.section.id));
   if (seq !== routeSeq) return;
   document.body.classList.add('reading');
+  const fromBook = state.bookReturn?.startsWith(`#/b/${sid}`);
   app.innerHTML = `
     <div class="reader-head"><header class="reader-top">
-      <a class="icon-btn" href="#/s/${sid}/${f.module.id}" aria-label="Back to module">←</a>
+      ${fromBook ? `<a class="icon-btn" href="${esc(state.bookReturn)}" aria-label="Back to the book" title="Back to the book">←📖</a>` : `<a class="icon-btn" href="#/s/${sid}/${f.module.id}" aria-label="Back to module">←</a>`}
       <div class="reader-where">
         <div class="small muted">LM${f.module.num} › ${esc(f.section.title)}${f.node !== f.section ? ` › ${esc(f.node.title)}` : ''}</div>
         <div class="reader-title">${esc(it.label)} <span class="muted">· ${nth} of ${siblings.length} · p.${it.page + 1}</span></div>
@@ -656,6 +660,7 @@ async function viewReader(sid, itemId) {
       <span class="ink-gap"></span>
       <a class="tool ask-tool" data-ask href="${CHATGPT}" target="_blank" rel="noopener" title="Open ChatGPT with this paragraph and a request to explain it">💬<span class="tool-text"> Ask ChatGPT</span></a>
       <button class="tool" data-copy title="Copy this paragraph's text, e.g. to ask ChatGPT about it (C)">📋<span class="tool-text"> Copy</span></button>
+      <a class="tool" href="#/b/${sid}/${f.module.id}?p=${it.page}" title="See this module as the book, with all your highlights (B)">📖<span class="tool-text"> Book</span></a>
       <button class="tool ${state.readView === 'page' ? 'on' : ''}" data-view-toggle aria-pressed="${state.readView === 'page'}" title="${state.readView === 'page' ? 'Showing the whole book page. Tap to see just this paragraph.' : 'Showing just this paragraph. Tap to see the whole book page.'}">📄<span class="tool-text"> Whole page</span></button>
       <button class="tool" data-undo title="Undo (⌘Z)" disabled>↶<span class="tool-text"> Undo</span></button>
       <button class="tool" data-pad-toggle title="A lined space under this paragraph for your own writing">✍️<span class="tool-text"> Writing space</span></button>
@@ -787,7 +792,8 @@ async function viewReader(sid, itemId) {
     else if (e.key === 'p' || e.key === 'P') setTool(state.tool === 'pen' ? 'none' : 'pen');
     else if (e.key === 'e' || e.key === 'E') setTool(state.tool === 'eraser' ? 'none' : 'eraser');
     else if ((e.key === 'c' || e.key === 'C') && !e.metaKey && !e.ctrlKey && !document.querySelector('.copy-card')) openCopy({ doc, rec, f, it });
-    else if (e.key === 'Escape') location.hash = `#/s/${sid}/${f.module.id}`;
+    else if ((e.key === 'b' || e.key === 'B') && !e.metaKey && !e.ctrlKey) location.hash = `#/b/${sid}/${f.module.id}?p=${it.page}`;
+    else if (e.key === 'Escape') location.hash = fromBook ? state.bookReturn : `#/s/${sid}/${f.module.id}`;
   };
   document.addEventListener('keydown', onKey);
   const stopTimer = startReadingTimer(sid);
@@ -1158,7 +1164,8 @@ async function viewHighlights(sid, mid) {
     const h = all.get(pkey(sid, it.id));
     if (hasInk(h)) entries.push({ it, node, rec: h });
   }
-  app.innerHTML = shell(`<h1>My highlights &amp; writing</h1><p class="muted">LM${m.num} ${esc(m.title)} · ${entries.length} item${entries.length === 1 ? '' : 's'} with highlights or writing</p>
+  app.innerHTML = shell(`<div class="module-head"><div><h1>My highlights &amp; writing</h1><p class="muted">LM${m.num} ${esc(m.title)} · ${entries.length} item${entries.length === 1 ? '' : 's'} with highlights or writing</p></div>
+    <div class="module-actions"><a class="btn primary" href="#/b/${sid}/${mid}">📖 See them in the book</a></div></div>
     ${entries.length ? entries.map((e, i) => `<section class="card hl-entry"><div class="small muted">${esc(e.node.title)} · <a href="#/r/${sid}/${encodeURIComponent(e.it.id)}">${esc(e.it.label)}, p.${e.it.page + 1}</a>${e.rec.pad?.strokes?.length ? ` · <a href="#/r/${sid}/${encodeURIComponent(e.it.id)}">✍️ has writing</a>` : ''}</div><div class="page-crops" data-hl="${i}"></div></section>`).join('')
     : '<div class="empty card"><p>Nothing yet in this module. In the reader, pick 🖍️ Highlight or ✏️ Pen (or just use Apple Pencil). ✍️ Writing space gives you room to write under any paragraph.</p></div>'}`,
   { crumbs: [['Library', '#/'], [rec.title, `#/s/${sid}`], [`LM ${m.num}`, `#/s/${sid}/${mid}`], ['Highlights']] });
@@ -1176,6 +1183,451 @@ async function viewHighlights(sid, mid) {
     }
     await drawCrops(app.querySelector(`[data-hl="${i}"]`), doc, rec.bookId, regs, e.it, e.rec, rec.tree.columns);
   }
+}
+
+// ---------- book view: a subject (or one module) as the book itself, with every highlight, pen mark and note ----------
+// Pages are drawn as you scroll to them and let go again once far away (iPad Safari has a tight limit on canvas memory).
+// Pen marks made here are saved with the paragraph they are on (or with the page, outside any paragraph), so they
+// show in the reader too. Nothing about how highlights are stored changes.
+const BOOK_DPR = 1.5;
+function bookPageList(rec, mid) {
+  const mods = rec.tree.modules, list = [], seen = new Set();
+  mods.forEach((m, i) => {
+    if (mid && m.id !== mid) return;
+    const pgs = itemsOfModule(m).flatMap((it) => [...it.regions, ...(it.solution || [])].map((r) => r.page));
+    const next = mods[i + 1];
+    const start = Math.min(m.page ?? Infinity, ...pgs);
+    if (!Number.isFinite(start)) return;
+    const end = Math.max(next && next.page > start ? next.page - 1 : start, ...pgs);
+    for (let pg = start; pg <= end && pg - start < 900; pg++) {
+      if (seen.has(pg)) continue;
+      seen.add(pg); list.push({ pg, m });
+    }
+  });
+  return list;
+}
+// Lines of text on a page, as [page, top, bottom, x0, x1] (for highlighting outside the paragraphs: exhibits, solutions…).
+async function pageLines(page, pg, height) {
+  const tc = await page.getTextContent();
+  const rows = [];
+  for (const t of tc.items) {
+    if (!t.str?.trim()) continue;
+    const h = Math.abs(t.transform[3]) || t.height || 8;
+    const x = t.transform[4], y = height - t.transform[5];
+    const row = rows.find((r) => Math.abs(r.y - y) < Math.max(2, h * 0.35) && x < r.x1 + 40 && x + t.width > r.x0 - 40);
+    if (row) { row.x0 = Math.min(row.x0, x); row.x1 = Math.max(row.x1, x + t.width); row.h = Math.max(row.h, h); }
+    else rows.push({ y, h, x0: x, x1: x + t.width });
+  }
+  return rows.sort((a, b) => a.y - b.y).map((r) => [pg, r.y - r.h * 0.85, r.y + r.h * 0.22, r.x0, r.x1]);
+}
+const fileName = (s) => s.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+
+async function viewBook(sid, mid, jump) {
+  const seq = routeSeq;
+  const rec = state.subjects.get(sid);
+  const mod = mid ? rec?.tree.modules.find((x) => x.id === mid) : null;
+  if (!rec || (mid && !mod)) { location.hash = '#/'; return; }
+  const posKey = `${sid}/${mid || ''}`;
+  const bookHash = location.hash;
+  state.bookReturn = bookHash; // the reader's ← comes back here
+  const onlyMarked = localStorage.getItem('study-journal-book-marked') === '1';
+  const back = mid ? `#/s/${sid}/${mid}` : `#/s/${sid}`;
+  document.body.classList.add('reading', 'book-reading');
+  app.innerHTML = `
+    <div class="reader-head"><header class="reader-top">
+      <a class="icon-btn" href="${back}" aria-label="Back">←</a>
+      <div class="reader-where">
+        <div class="small muted">📖 Book view · ${esc(rec.title)}</div>
+        <div class="reader-title">${mod ? `LM${mod.num} ${esc(mod.title)}` : 'Whole subject'} <span class="muted" data-book-where></span></div>
+      </div>
+      <select class="book-jump" data-book-mod aria-label="Show the whole subject or one module">
+        <option value="">Whole subject</option>${rec.tree.modules.map((m) => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>LM${m.num} ${esc(m.title)}</option>`).join('')}
+      </select>
+    </header>
+    <div class="ink-bar" role="toolbar" aria-label="Pen tools">
+      ${[['none', '👆', 'Read', 'Read and scroll (Esc)'], ['highlight', '🖍️', 'Highlight', 'Highlighter (H)'], ['pen', '✏️', 'Pen', 'Pen: write on the page (P)'], ['eraser', '🧽', 'Eraser', 'Eraser (E)']]
+        .map(([t, ic, lb, tip]) => `<button class="tool ${state.tool === t ? 'on' : ''}" data-tool="${t}" title="${tip}" aria-pressed="${state.tool === t}">${ic}<span class="tool-text"> ${lb}</span></button>`).join('')}
+      <span class="ink-colors" data-colors></span>
+      <span class="ink-gap"></span>
+      <button class="tool ${onlyMarked ? 'on' : ''}" data-only-marked aria-pressed="${onlyMarked}" title="Show only the pages you highlighted, wrote on or made notes for">⭐<span class="tool-text"> Only my marked pages</span></button>
+      <button class="tool" data-undo title="Undo (⌘Z)" disabled>↶<span class="tool-text"> Undo</span></button>
+      <button class="tool" data-book-pdf title="Make a PDF of these pages with your highlights, pen marks and writing">⬇️<span class="tool-text"> Save as PDF</span></button>
+    </div></div>
+    <main class="reader-body book-body">
+      <p class="book-hint small muted">Scroll through the book with everything you marked. Tap a paragraph to open it, write a note, copy it or ask ChatGPT. Pick 🖍️ or ✏️ (or just use Apple Pencil) to add more.</p>
+      <div class="book-pages" data-pages><div class="loading">Opening the book…</div></div>
+    </main>`;
+  const pagesEl = app.querySelector('[data-pages]');
+  let menu = null; // the small menu a tapped paragraph opens
+  const closeMenu = () => { menu?.remove(); menu = null; };
+  const doc = await getDoc(rec.bookId);
+  const recs = new Map();
+  for (const h of await db.all('highlights')) if (h.key.startsWith(`${sid}/`)) recs.set(h.key, h);
+  if (seq !== routeSeq) return;
+  clearPageCache(); // the reader's cached pages aren't needed here: free their memory
+  const recOf = (key) => { if (!recs.has(key)) recs.set(key, { key, marks: [], ink: [] }); return recs.get(key); };
+  const flatOf = (id) => rec.flat[rec.index.get(id)];
+  const firstPage = (it) => it.regions[0]?.page ?? it.page;
+  const itemsOn = new Map();
+  for (const f of rec.flat) for (const pg of new Set(f.item.regions.map((r) => r.page))) {
+    if (!itemsOn.has(pg)) itemsOn.set(pg, []);
+    itemsOn.get(pg).push(f);
+  }
+  const markedPages = () => {
+    const s = new Set();
+    for (const r of recs.values()) {
+      for (const m of r.marks || []) s.add(m.page);
+      for (const k of r.ink || []) s.add(k.page);
+      if (r.pad?.strokes?.length) { const f = flatOf(r.key.slice(sid.length + 1)); if (f) s.add(firstPage(f.item)); }
+    }
+    return s;
+  };
+  const all = bookPageList(rec, mid);
+  const marked = markedPages();
+  const shown = onlyMarked ? all.filter((p) => marked.has(p.pg)) : all;
+
+  // ----- tools -----
+  const steps = []; // records, newest last, for Undo across the whole book
+  const undoBtn = app.querySelector('[data-undo]');
+  const env = { ...inkEnv, onStep: (r) => { steps.push(r); if (steps.length > 200) steps.shift(); }, onChange: () => { undoBtn.disabled = !steps.some(canUndo); } };
+  const setTool = (t) => {
+    state.tool = t;
+    app.querySelectorAll('.ink-bar [data-tool]').forEach((b) => { b.classList.toggle('on', b.dataset.tool === t); b.setAttribute('aria-pressed', b.dataset.tool === t); });
+    document.body.classList.toggle('tool-on', t !== 'none');
+    document.body.classList.toggle('finger-draw', t !== 'none' && !state.sawPencil);
+    document.body.dataset.tool = t;
+    const cols = t === 'highlight' ? Object.keys(HL_COLORS).map((c) => `<button class="swatch sw-${c} ${state.highlightColor === c ? 'on' : ''}" data-color="${c}" aria-label="${c} highlighter"></button>`)
+      : t === 'pen' ? Object.keys(PEN_COLORS).map((c) => `<button class="swatch pen-${c} ${state.penColor === c ? 'on' : ''}" data-pen="${c}" aria-label="${c} pen"></button>`) : [];
+    app.querySelector('[data-colors]').innerHTML = cols.join('');
+    document.querySelectorAll('[data-nt]').forEach((b) => b.classList.toggle('on', b.dataset.nt === t));
+  };
+  setTool(state.tool);
+  const undoLast = async () => {
+    while (steps.length) {
+      const r = steps.pop();
+      if (canUndo(r)) { await inkUndo(r, env); break; }
+    }
+    redecorate(); env.onChange();
+  };
+  app.querySelector('.ink-bar').addEventListener('click', (e) => {
+    const t = e.target.closest('button[data-tool]');
+    if (t) return setTool(t.dataset.tool === state.tool && t.dataset.tool !== 'none' ? 'none' : t.dataset.tool);
+    const c = e.target.closest('[data-color]');
+    if (c) { state.highlightColor = c.dataset.color; return setTool('highlight'); }
+    const pc = e.target.closest('[data-pen]');
+    if (pc) { state.penColor = pc.dataset.pen; return setTool('pen'); }
+    if (e.target.closest('[data-undo]')) return undoLast();
+    if (e.target.closest('[data-only-marked]')) {
+      localStorage.setItem('study-journal-book-marked', onlyMarked ? '0' : '1');
+      state.bookPos = null; route(); return;
+    }
+    if (e.target.closest('[data-book-pdf]')) exportPdf();
+  });
+  app.querySelector('[data-book-mod]').addEventListener('change', (e) => { location.hash = e.target.value ? `#/b/${sid}/${e.target.value}` : `#/b/${sid}`; });
+
+  if (!shown.length) {
+    pagesEl.innerHTML = `<div class="empty card"><p>${onlyMarked ? 'No marked pages here yet. Highlight or write in the reader (or right here with ⭐ off) and they show up.' : 'No pages found for this part of the book.'}</p></div>`;
+    leaveView = () => { document.body.classList.remove('reading', 'book-reading', 'tool-on', 'finger-draw'); delete document.body.dataset.tool; };
+    return;
+  }
+  const p0 = await doc.getPage(shown[0].pg + 1);
+  const vp0 = p0.getViewport({ scale: 1 });
+  if (seq !== routeSeq) return;
+  pagesEl.innerHTML = shown.map((p, i) => `${p.m !== shown[i - 1]?.m ? `<h2 class="book-mod">LM${p.m.num} · ${esc(p.m.title)}</h2>` : ''}<div class="book-page" data-i="${i}" style="aspect-ratio:${vp0.width} / ${vp0.height}"><span class="bp-num">p.${p.pg + 1}</span></div>`).join('');
+  const els = [...pagesEl.querySelectorAll('.book-page')];
+
+  // ----- drawing pages as they come near -----
+  const live = new Map(); // page element → { task, detach }
+  const want = new Set();
+  const release = (el) => {
+    const e = live.get(el);
+    if (!e) return;
+    live.delete(el);
+    try { e.task?.cancel(); } catch { /* finished already */ }
+    e.detach?.();
+    el.querySelectorAll('canvas').forEach((c) => { c.width = 0; c.height = 0; });
+    el.querySelector('.bp-inner')?.remove();
+  };
+  // ticks for paragraphs you've done, and ✍️ where a paragraph has writing
+  const decorate = (inner) => {
+    inner.querySelectorAll('.para-mark, .bp-note').forEach((n) => n.remove());
+    const { cssScale, pg } = inner._info;
+    const css = (v) => `${v * cssScale}px`;
+    for (const q of inner._paras) {
+      if (isDone(sid, q.item.id)) {
+        const mark = document.createElement('div');
+        mark.className = 'para-mark done';
+        mark.title = `${q.item.label} · done`;
+        Object.assign(mark.style, { left: css(q.x0 - 20), top: css(q.y0), height: css(Math.max(8, q.y1 - q.y0)) });
+        mark.innerHTML = '<span>✓</span>';
+        inner.appendChild(mark);
+      }
+      const r = recs.get(pkey(sid, q.item.id));
+      if (r?.pad?.strokes?.length && firstPage(q.item) === pg) {
+        const b = document.createElement('button');
+        b.className = 'bp-note'; b.dataset.note = q.item.id; b.title = `Your writing for ${q.item.label}`; b.setAttribute('aria-label', b.title);
+        b.textContent = '✍️';
+        Object.assign(b.style, { left: `${Math.min(inner.clientWidth - 36, (q.x1 + 8) * cssScale)}px`, top: css(q.y0 - 4) });
+        inner.appendChild(b);
+      }
+    }
+  };
+  const redecorate = () => { for (const el of live.keys()) { const inner = el.querySelector('.bp-inner'); if (inner?._paras) decorate(inner); } };
+  const drawPage = async (el) => {
+    const p = shown[+el.dataset.i];
+    const entry = { task: null, detach: null };
+    live.set(el, entry);
+    const page = await doc.getPage(p.pg + 1);
+    const vp1 = page.getViewport({ scale: 1 });
+    if (Math.abs(vp1.width / vp1.height - vp0.width / vp0.height) > 0.005) el.style.aspectRatio = `${vp1.width} / ${vp1.height}`;
+    const cssW = el.clientWidth || 800;
+    const cssScale = cssW / vp1.width;
+    const scale = Math.min(cssScale * Math.min(window.devicePixelRatio || 1, BOOK_DPR), 1700 / vp1.width);
+    const vp = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
+    entry.task = page.render({ canvasContext: canvas.getContext('2d'), viewport: vp });
+    let lines = [];
+    try { await entry.task.promise; lines = await pageLines(page, p.pg, vp1.height); } catch { canvas.width = 0; if (live.get(el) === entry) live.delete(el); return; }
+    entry.task = null;
+    if (live.get(el) !== entry || seq !== routeSeq) { canvas.width = 0; return; }
+    const inner = document.createElement('div');
+    inner.className = 'crop whole-page bp-inner';
+    canvas.className = 'page-canvas';
+    Object.assign(canvas.style, { left: '0', top: '0', width: '100%', height: '100%' });
+    const layer = (cls) => { const c = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height; c.className = cls; return c; };
+    const hl = layer('hl-layer'), ink = layer('ink-layer');
+    inner.append(canvas, hl, ink);
+    const col = rec.tree.columns ? rec.tree.columns[p.pg % 2] : [72, vp1.width - 72];
+    inner._paras = (itemsOn.get(p.pg) || []).map((f) => {
+      const rs = f.item.regions.filter((r) => r.page === p.pg);
+      const bs = f.item.lineBoxes.filter((b) => b[0] === p.pg);
+      return { item: f.item, f, y0: Math.min(...rs.map((r) => r.y0)), y1: Math.max(...rs.map((r) => r.y1)),
+        x0: bs.length ? Math.min(...bs.map((b) => b[3])) : col[0], x1: bs.length ? Math.max(...bs.map((b) => b[4])) : col[1] };
+    });
+    inner._info = { cssScale, pg: p.pg };
+    el.appendChild(inner);
+    decorate(inner);
+    const pageRec = recOf(`${sid}/@p${p.pg}`);
+    const paraRecs = inner._paras.map((q) => recOf(pkey(sid, q.item.id)));
+    // a new mark goes with the paragraph it is on (pen strokes in the margin too); elsewhere, with the page
+    const targetAt = (pt) => {
+      const q = inner._paras.find((o) => pt.y >= o.y0 - 3 && pt.y <= o.y1 + 3);
+      if (q) {
+        const boxes = q.item.lineBoxes.filter((b) => b[0] === p.pg);
+        if (state.tool === 'pen' || (state.tool !== 'eraser' && boxes.some((b) => pt.y >= b[1] - 10 && pt.y <= b[2] + 10 && pt.x >= b[3] - 20 && pt.x <= b[4] + 20))) return { rec: recOf(pkey(sid, q.item.id)), boxes };
+      }
+      return { rec: pageRec, boxes: lines };
+    };
+    entry.detach = attachInk(inner, hl, ink, { reg: { page: p.pg, y0: 0, y1: vp1.height }, x0: 0, scale, cssScale, rec: pageRec, others: paraRecs, targetAt }, env);
+  };
+  let busy = false;
+  const pump = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      for (;;) {
+        if (seq !== routeSeq) return;
+        const todo = [...want].filter((el) => !live.has(el));
+        if (!todo.length) return;
+        const c = window.innerHeight / 2;
+        const dist = (el) => { const r = el.getBoundingClientRect(); return r.bottom < c ? c - r.bottom : r.top > c ? r.top - c : 0; };
+        todo.sort((a, b) => dist(a) - dist(b));
+        await drawPage(todo[0]);
+      }
+    } finally { busy = false; }
+  };
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) want.add(e.target);
+      else { want.delete(e.target); release(e.target); }
+    }
+    pump();
+  }, { rootMargin: '110% 0px' });
+  els.forEach((el) => io.observe(el));
+  let lastW = window.innerWidth;
+  const onResize = () => {
+    if (Math.abs(window.innerWidth - lastW) < 2) return;
+    lastW = window.innerWidth;
+    for (const el of [...live.keys()]) release(el);
+    pump();
+  };
+  window.addEventListener('resize', onResize);
+
+  // ----- where you are -----
+  const headH = () => app.querySelector('.reader-head')?.offsetHeight || 0;
+  const whereEl = app.querySelector('[data-book-where]');
+  const topIndex = () => { // the page at the top of the screen
+    const y = window.scrollY + headH() + 30;
+    let lo = 0, hi = els.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; const el = els[m]; if (el.offsetTop + el.offsetHeight < y) lo = m + 1; else hi = m; }
+    return lo;
+  };
+  let ticking = false;
+  const onScroll = () => {
+    closeMenu();
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => { ticking = false; const i = topIndex(); whereEl.textContent = `· p.${shown[i].pg + 1} · ${i + 1} of ${shown.length}`; });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  const goTo = (i, frac = 0) => { const el = els[i]; if (el) window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - headH() - 12 + frac * el.offsetHeight)); };
+  // coming back (from the reader, or the Back button): the same place. Opened at a page (from the reader's 📖): that page.
+  const pos = state.bookPos;
+  const same = pos?.key === posKey && pos.only === onlyMarked;
+  const startAt = jump != null && jump !== '' ? shown.findIndex((p) => p.pg >= +jump) : -1;
+  if (same && pos.hash === location.hash) goTo(Math.min(pos.i, els.length - 1), pos.frac);
+  else if (startAt >= 0) goTo(startAt);
+  else if (same) goTo(Math.min(pos.i, els.length - 1), pos.frac);
+  else window.scrollTo(0, 0);
+  onScroll();
+
+  // ----- tap a paragraph: a small menu -----
+  const onDocDown = (e) => { if (menu && !menu.contains(e.target)) closeMenu(); };
+  document.addEventListener('pointerdown', onDocDown, true);
+  const showMenu = (f, x, y) => {
+    closeMenu();
+    const it = f.item, done = isDone(sid, it.id);
+    const where = `${rec.title}, LM${f.module.num} ${f.module.title} › ${f.section.title}`;
+    menu = document.createElement('div');
+    menu.className = 'bp-menu card';
+    menu.innerHTML = `<div class="small muted">${esc(it.label)} · LM${f.module.num} › ${esc(f.section.title)}</div>
+      <div class="bp-menu-btns">
+        <a class="btn small primary" href="#/r/${sid}/${encodeURIComponent(it.id)}">Open in reader</a>
+        <button class="btn small" data-m="note">✍️ Writing</button>
+        <button class="btn small" data-m="copy">📋 Copy</button>
+        <a class="btn small" data-m="ask" href="${CHATGPT}" target="_blank" rel="noopener">💬 ChatGPT</a>
+        <button class="btn small" data-m="done">${done ? '↺ Not done' : '✓ Done'}</button>
+      </div>`;
+    document.body.appendChild(menu);
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2))}px`;
+    menu.style.top = `${y + 14 + h > window.innerHeight - 8 ? Math.max(8, y - h - 14) : y + 14}px`;
+    let askQ = '';
+    const ask = menu.querySelector('[data-m="ask"]');
+    itemText(doc, it).then((t) => { if (t && ask.isConnected) { askQ = askPrompt(t, where); ask.href = `${CHATGPT}?q=${encodeURIComponent(askQ.slice(0, 6000))}`; } }).catch(() => {});
+    menu.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-m]');
+      if (!b) return;
+      const m = b.dataset.m;
+      if (m === 'ask') { if (askQ) writeClip(askQ); closeMenu(); return; }
+      e.preventDefault();
+      closeMenu();
+      if (m === 'note') openNote(f);
+      else if (m === 'copy') openCopy({ doc, rec, f, it });
+      else if (m === 'done') { await setDone(sid, it.id, !done); redecorate(); }
+    });
+  };
+  let down = null;
+  pagesEl.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: Date.now(), pen: e.pointerType === 'pen' }; });
+  pagesEl.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-note]');
+    if (chip) { const f = flatOf(chip.dataset.note); if (f) openNote(f); return; }
+    if (state.tool !== 'none' || !down || down.pen) return;
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 || Date.now() - down.t > 600) return;
+    const inner = e.target.closest('.bp-inner');
+    if (!inner?._toPage) return;
+    const pt = inner._toPage(e);
+    const q = inner._paras.find((o) => pt.y >= o.y0 - 3 && pt.y <= o.y1 + 3 && pt.x >= o.x0 - 14 && pt.x <= o.x1 + 14);
+    if (q) showMenu(q.f, e.clientX, e.clientY);
+  });
+
+  // ----- a paragraph's writing space, opened from the book -----
+  const openNote = (f) => {
+    if (document.querySelector('.note-card')) return;
+    const r = recOf(pkey(sid, f.item.id));
+    const overlay = document.createElement('div');
+    overlay.className = 'modal';
+    overlay.innerHTML = `<div class="modal-card note-card" role="dialog" aria-label="Writing space">
+      <div class="copy-head"><h3>✍️ ${esc(f.item.label)} <span class="muted small">· LM${f.module.num} › ${esc(f.section.title)}</span></h3><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+      <div class="note-tools"><button class="tool" data-nt="pen">✏️ Pen</button><button class="tool" data-nt="eraser">🧽 Eraser</button><button class="tool" data-nt="none">👆 Scroll</button>
+        <a class="btn small" href="#/r/${sid}/${encodeURIComponent(f.item.id)}">Open in reader</a></div>
+      <section class="pad-box" data-pad></section></div>`;
+    document.body.appendChild(overlay);
+    const before = state.tool;
+    setTool(state.sawPencil ? before : 'pen');
+    const unmount = mountPad(overlay.querySelector('[data-pad]'), r, env);
+    const close = () => { unmount(); overlay.remove(); setTool(before === 'none' || before === 'pen' || before === 'eraser' ? 'none' : before); redecorate(); };
+    overlay.addEventListener('click', (e) => {
+      const nt = e.target.closest('[data-nt]');
+      if (nt) { setTool(nt.dataset.nt); return; }
+      if (e.target === overlay || e.target.closest('[data-close]') || e.target.closest('a[href^="#/r/"]')) close();
+    });
+    overlay._close = close;
+  };
+
+  // ----- Save as PDF -----
+  const exportPdf = async () => {
+    if (document.querySelector('.pdf-card')) return;
+    const overlay = document.createElement('div');
+    overlay.className = 'modal';
+    const name = fileName(`${rec.title}${mod ? ` - LM${mod.num} ${mod.title}` : ''} - my highlights`);
+    const marksNow = markedPages();
+    const nMarked = shown.filter((p) => marksNow.has(p.pg)).length;
+    overlay.innerHTML = `<div class="modal-card pdf-card" role="dialog" aria-label="Save as PDF">
+      <div class="copy-head"><h3>⬇️ Save as PDF</h3><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+      <p class="small">${shown.length} book page${shown.length === 1 ? '' : 's'}${onlyMarked ? ' (only the ones you marked)' : ''}, ${nMarked} with your marks. Your highlights and pen marks are drawn on the pages, and each ✍️ writing space comes as a lined page right after its paragraph's page.</p>
+      <p class="muted small">The PDF is made here on the iPad; nothing is uploaded. Then choose <b>Save to Files</b> (or open it in GoodNotes, Notability, Books…). It's a copy of your book, so keep it for your own study.</p>
+      <p class="copy-msg" data-pdf-msg></p>
+      <div class="copy-actions"><button class="btn primary" data-pdf-go>Make the PDF</button></div></div>`;
+    document.body.appendChild(overlay);
+    const msg = overlay.querySelector('[data-pdf-msg]'), go = overlay.querySelector('[data-pdf-go]');
+    let file = null, working = false;
+    overlay.addEventListener('click', async (e) => {
+      if ((e.target === overlay || e.target.closest('[data-close]')) && !working) { overlay.remove(); return; }
+      if (!e.target.closest('[data-pdf-go]')) return;
+      if (file) { await saveFiles([file], name); return; }
+      working = true; go.disabled = true; msg.className = 'copy-msg';
+      try {
+        const book = await db.get('books', rec.bookId);
+        const { makeMarkedPdf } = await import('./bookpdf.js');
+        const byPage = new Map();
+        for (const r of recs.values()) {
+          for (const m of r.marks || []) { if (!byPage.has(m.page)) byPage.set(m.page, { marks: [], ink: [] }); byPage.get(m.page).marks.push(m); }
+          for (const s of r.ink || []) { if (!byPage.has(s.page)) byPage.set(s.page, { marks: [], ink: [] }); byPage.get(s.page).ink.push(s); }
+        }
+        const notesAfter = (pg) => (itemsOn.get(pg) || []).filter((f) => firstPage(f.item) === pg && recs.get(pkey(sid, f.item.id))?.pad?.strokes?.length)
+          .map((f) => ({ title: `${f.item.label} - LM${f.module.num} ${f.section.title}${f.node !== f.section ? ` > ${f.node.title}` : ''}`, pad: recs.get(pkey(sid, f.item.id)).pad }));
+        const res = await makeMarkedPdf({ bytes: book.pdf, title: rec.title + (mod ? ` - LM${mod.num} ${mod.title}` : ''),
+          subtitle: `${shown.length} pages${onlyMarked ? ' (only pages with my marks)' : ''} with my highlights and notes`,
+          pages: shown, marksOn: (pg) => byPage.get(pg), notesAfter, onProgress: (t) => { msg.textContent = t; } });
+        file = { blob: new Blob([res.data], { type: 'application/pdf' }), name: `${name}.pdf`, type: 'application/pdf' };
+        msg.className = 'copy-msg ok';
+        msg.textContent = `Ready: ${res.pages} pages, ${res.marked} with marks, ${res.notes} writing space${res.notes === 1 ? '' : 's'} (${(res.data.length / 1048576).toFixed(1)} MB).`;
+        go.textContent = 'Save / share the PDF';
+      } catch (err) {
+        console.error(err);
+        msg.className = 'copy-msg bad';
+        msg.textContent = `Couldn't make the PDF: ${err.message || err}. Try a single module, or ⭐ Only my marked pages.`;
+      } finally { working = false; go.disabled = false; }
+    });
+  };
+
+  const onKey = (e) => {
+    if (e.target.closest('input, textarea, select') || document.querySelector('.modal')) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoLast(); }
+    else if (e.metaKey || e.ctrlKey || e.altKey) return;
+    else if (e.key === 'h' || e.key === 'H') setTool(state.tool === 'highlight' ? 'none' : 'highlight');
+    else if (e.key === 'p' || e.key === 'P') setTool(state.tool === 'pen' ? 'none' : 'pen');
+    else if (e.key === 'e' || e.key === 'E') setTool(state.tool === 'eraser' ? 'none' : 'eraser');
+    else if (e.key === 'Escape') { if (state.tool !== 'none') setTool('none'); else location.hash = back; }
+  };
+  document.addEventListener('keydown', onKey);
+  leaveView = () => {
+    const i = topIndex(), el = els[i];
+    state.bookPos = { key: posKey, hash: bookHash, only: onlyMarked, i, frac: el ? Math.max(0, (window.scrollY + headH() + 12 - el.offsetTop) / el.offsetHeight) : 0 };
+    io.disconnect();
+    for (const e of [...live.keys()]) release(e);
+    closeMenu();
+    document.querySelector('.note-card')?.parentElement?._close?.();
+    document.querySelector('.pdf-card')?.parentElement?.remove();
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('scroll', onScroll);
+    document.removeEventListener('pointerdown', onDocDown, true);
+    document.removeEventListener('keydown', onKey);
+    document.body.classList.remove('reading', 'book-reading', 'tool-on', 'finger-draw');
+    delete document.body.dataset.tool;
+  };
 }
 
 // ---------- settings ----------

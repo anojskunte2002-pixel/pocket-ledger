@@ -549,3 +549,33 @@ a.tool, a.mood-btn { text-decoration: none; display: inline-flex; align-items: c
 .drop-tip { margin: .5rem 0 0; }
 body.drop-on::after { content: 'Drop the book here to import it'; position: fixed; inset: .8rem; z-index: 60; display: grid; place-items: center; border: 3px dashed #2f6fdb; border-radius: 18px; background: rgba(47, 111, 219, .12); color: #1d3f86; font: 600 1.3rem var(--sans); pointer-events: none; }
 .update-bar { position: fixed; left: 50%; bottom: calc(5.2rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: .7rem; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: .55rem .8rem; box-shadow: 0 6px 24px rgba(0,0,0,.15); font-size: .9rem; }
+
+/* ---------- book view: the whole book with your highlights ---------- */
+.book-body { max-width: 940px; margin: 0 auto; }
+.book-hint { text-align: center; margin: 0 auto 1rem; max-width: 640px; }
+.book-pages { display: grid; gap: 1.5rem; justify-items: center; }
+.book-page { position: relative; width: 100%; max-width: 900px; background: #fff; border-radius: 6px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 6px 24px rgba(60,40,20,.08); }
+.book-page .bp-inner { position: absolute; inset: 0; max-width: none; box-shadow: none; }
+.bp-num { position: absolute; right: 6px; bottom: -1.25rem; font-size: .72rem; color: var(--muted); }
+.book-mod { justify-self: start; font-family: var(--serif); font-size: 1.25rem; margin: 1.2rem 0 -.6rem; }
+.book-mod:first-child { margin-top: 0; }
+.bp-note { position: absolute; z-index: 3; width: 32px; height: 32px; padding: 0; border-radius: 50%; border: 1px solid var(--line);
+  background: #fffdf8; box-shadow: 0 2px 8px rgba(60,40,20,.18); font-size: 15px; line-height: 30px; cursor: pointer; }
+.bp-menu { position: fixed; z-index: 40; width: min(330px, calc(100vw - 16px)); padding: .7rem .8rem; box-shadow: 0 10px 34px rgba(0,0,0,.2); }
+.bp-menu-btns { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.bp-menu-btns a.btn { text-decoration: none; }
+.book-jump { max-width: 34vw; min-height: 36px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: 500 .85rem var(--sans); padding: 0 .4rem; }
+.note-card { width: min(780px, 100%); max-height: calc(100vh - 2rem); overflow: auto; }
+.note-card h3 { margin: 0; }
+.note-tools { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin: .6rem 0 0; }
+.note-tools a.btn { text-decoration: none; margin-left: auto; }
+.note-card .pad-box { margin-top: .6rem; }
+.pdf-card { width: min(520px, 100%); }
+body.dark .book-jump { background: rgba(14, 16, 36, .9); }
+@media (max-width: 700px) { .book-jump { max-width: 28vw; } }
+@media (max-width: 500px) { /* phones: all the reader's tools fit on one row */
+  .ink-bar { gap: .2rem; padding: .4rem .5rem; }
+  .ink-bar .tool { padding: 0 .32rem; min-height: 38px; }
+  .ink-colors { margin-left: .1rem; gap: .2rem; }
+}

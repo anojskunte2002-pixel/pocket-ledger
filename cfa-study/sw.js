@@ -3,11 +3,11 @@
 // background, and asking a paused a-Shell for a file just hangs).
 // A new version arrives when a-Shell serves a new sw.js: the browser installs it in the background and the
 // app reloads itself at a quiet moment. Your PDFs and progress are not here; they live in IndexedDB.
-const CACHE = 'study-journal-v15';
+const CACHE = 'study-journal-v16';
 const FILES = [
   './', './index.html', './styles.css', './manifest.webmanifest',
-  './src/app.js', './src/db.js', './src/pdf.js', './src/importer.js', './src/sky.js', './src/edit.js', './src/export.js', './src/progress.js', './src/search.js', './src/ink.js',
-  './vendor/pdf.min.mjs', './vendor/pdf.worker.min.mjs', './vendor/fflate.js',
+  './src/app.js', './src/db.js', './src/pdf.js', './src/importer.js', './src/sky.js', './src/edit.js', './src/export.js', './src/progress.js', './src/search.js', './src/ink.js', './src/bookpdf.js',
+  './vendor/pdf.min.mjs', './vendor/pdf.worker.min.mjs', './vendor/fflate.js', './vendor/pdf-lib.min.mjs',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
 ];
 // A request a-Shell doesn't answer in time counts as failed (a paused a-Shell never answers).
