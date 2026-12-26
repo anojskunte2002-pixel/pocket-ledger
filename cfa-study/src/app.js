@@ -12,6 +12,7 @@ import { HL_COLORS, PEN_COLORS, attachInk, mountPad, undo as inkUndo, canUndo, h
 const state = {
   subjects: new Map(),  // id → { id, bookId, title, tree, flat: [items in reading order], index: Map(itemId → position) }
   progress: new Map(),  // "subjectId/itemId" → doneAt ISO
+  flags: new Map(),     // subjectId → { itemId: { tag, at } }: the question book
   docs: new Map(),      // bookId → pdf.js document
   highlightColor: 'yellow',
   tool: 'none',          // reader pen tools: none | highlight | pen | eraser
@@ -37,7 +38,7 @@ const CHATGPT = 'https://chatgpt.com/';
 const BACKUP_STORES = ['progress', 'highlights', 'days', 'meta', 'videos'];
 const DEVICE_ONLY = new Set(['bookIndex', 'autoTried']); // about the books on this iPad: not in backups
 const backupRows = (st, rows) => (st === 'meta' ? rows.filter((r) => !DEVICE_ONLY.has(r.key)) : rows);
-const APP_VERSION = '2026-12-26m (book view, save as PDF)';
+const APP_VERSION = '2026-12-26n (question book)';
 
 // Hands files to the iPad's Share sheet (Save to Files, Notion, Mail…). Falls back to a normal download.
 async function saveFiles(files, title) {
@@ -80,6 +81,7 @@ async function loadAll() {
   state.subjects = new Map(subs.map((s) => [s.id, indexSubject(s)]));
   const prog = await db.all('progress');
   state.progress = new Map(prog.map((p) => [p.key, p.doneAt]));
+  state.flags = new Map(await Promise.all([...state.subjects.keys()].map(async (sid) => [sid, (await db.meta(`flags:${sid}`)) || {}])));
 }
 
 async function getDoc(bookId) {
@@ -143,6 +145,7 @@ const routes = [
   [/^#\/r\/([^/]+)\/(.+)$/, viewReader],
   [/^#\/h\/([^/]+)\/([^/]+)$/, viewHighlights],
   [/^#\/b\/([^/?]+)(?:\/([^/?]+))?(?:\?p=(\d+))?$/, viewBook],
+  [/^#\/q(?:\/([^/]+))?(?:\/([^/]+))?$/, viewQuestions],
   [/^#\/settings$/, viewSettings],
   [/^#\/search(?:\/(.*))?$/, (q) => viewSearch(q || '')],
   [/^#\/progress$/, viewProgress],
@@ -201,6 +204,9 @@ async function viewHome() {
     }
   }
   const allItems = subs.flatMap(itemsOfSubject);
+  const qByTag = Object.fromEntries(Object.keys(FLAGS).map((k) => [k, 0]));
+  for (const r of subs) for (const [id, v] of Object.entries(state.flags.get(r.id) || {})) if (r.index.has(id) && qByTag[v.tag] != null) qByTag[v.tag]++;
+  const qTotal = Object.values(qByTag).reduce((a, b) => a + b, 0);
   const doneAll = subs.reduce((n, r) => n + countDone(r.id, itemsOfSubject(r)), 0);
   const doneToday = [...state.progress.values()].filter((d) => localDay(d) === today()).length;
   const t = await dayTotals(today());
@@ -226,6 +232,7 @@ async function viewHome() {
       </div>
     </section>
     ${cont}
+    ${qTotal ? `<a class="card qb-home" href="#/q"><b>🚩 My question book</b><span class="muted small">${qTotal} to revisit · ${Object.entries(FLAGS).map(([k, [ic]]) => `${ic} ${qByTag[k]}`).join(' · ')}</span><span class="btn small">Open →</span></a>` : ''}
     <h2 class="section-title">Subjects</h2>
     ${subs.length ? `<div class="grid">${cards}</div>` : `<div class="empty card"><h3>Import your first book</h3><p class="muted">Put your CFA PDFs or CollaNote <b>.cnote</b> exports in <b>On My iPad › a-Shell</b> once. They show up below with an Import button. Everything stays on this iPad.</p>${importButton()}</div>`}
     ${subs.length ? `<div class="import-row">${importButton('Import another book')}</div>` : ''}
@@ -516,7 +523,7 @@ async function viewSubject(sid) {
   const linked = modLinks.filter(Boolean).length + (subjLink ? 1 : 0);
   const noteRow = (label, url, attrs) => `<li><span class="grow">${label}</span>${url ? noteAnchor(url, 'Open ↗', 'btn small') : '<span class="muted small">not linked</span>'}<button class="btn small" ${attrs}>${url ? 'Change' : 'Link'}</button></li>`;
   app.innerHTML = shell(`<div class="module-head"><div><h1>${esc(rec.title)}</h1><p class="muted">${countsLine(rec.tree.counts)}</p></div>
-      <div class="module-actions"><a class="btn primary" href="#/b/${sid}" title="Scroll the whole book with all your highlights, pen marks and notes">📖 Read as a book</a>${subjLink ? noteAnchor(subjLink, '📓 Open my notes ↗') : ''}</div></div>
+      <div class="module-actions"><a class="btn primary" href="#/b/${sid}" title="Scroll the whole book with all your highlights, pen marks and notes">📖 Read as a book</a><a class="btn" href="#/q/${sid}">🚩 Question book${flagCount(sid) ? ` (${flagCount(sid)})` : ''}</a>${subjLink ? noteAnchor(subjLink, '📓 Open my notes ↗') : ''}</div></div>
     <div class="list">${rows}</div>
     <details class="card notes-links" ${!linked || state.notesOpen === sid ? 'open' : ''}><summary><h3>📓 My OneNote notes</h3><span class="muted small">${linked} of ${rec.tree.modules.length + 1} linked</span></summary>
       <p class="muted small">Link each module’s OneNote page once. Then <b>📓 My notes</b> shows on the module and inside the reader, so one tap takes you from any paragraph to your notes. You can also link a single part from inside the reader.</p>
@@ -534,7 +541,7 @@ function itemRow(sid, it, next) {
   return `<li class="item ${done ? 'done' : ''} kind-${it.kind}">
     <button class="check" data-toggle="${esc(it.id)}" aria-pressed="${done}" aria-label="Mark ${esc(it.label)} as ${done ? 'not done' : 'done'}">${done ? '✓' : ''}</button>
     <a class="item-link" href="#/r/${sid}/${encodeURIComponent(it.id)}">
-      <span class="item-label">${esc(it.label)}</span>
+      <span class="item-label">${esc(it.label)}${flagBadge(flagOf(sid, it.id))}</span>
       <span class="item-preview">${esc(it.preview)}</span>
       <span class="item-page">p.${it.page + 1}</span>
     </a>${state.editMode && next ? `<button class="btn small join-btn" data-join="${esc(it.id)}" data-join-next="${esc(next.id)}" title="Join ${esc(it.label)} with the item below">Join ↓</button>` : ''}</li>`;
@@ -574,6 +581,7 @@ async function viewModule(sid, mid) {
       <div class="module-actions">
         ${firstOpen ? `<a class="btn primary" href="#/r/${sid}/${encodeURIComponent(firstOpen.id)}">${d ? 'Continue' : 'Start reading'} →</a>` : ''}
         <a class="btn" href="#/b/${sid}/${mid}" title="This module as the book, with all your highlights, pen marks and notes">📖 Book view</a>
+        <a class="btn" href="#/q/${sid}/${mid}" title="Questions you tagged to revisit">🚩 Question book${flagCount(sid, mid) ? ` (${flagCount(sid, mid)})` : ''}</a>
         <a class="btn" href="#/h/${sid}/${mid}">My highlights &amp; writing${hl ? ` (${hl})` : ''}</a>
         ${noteUrl ? `${noteAnchor(noteUrl, links.module ? '📓 Open my notes ↗' : '📓 Subject notes ↗')}<button class="btn small" data-onenote title="Change OneNote link">✎</button>`
           : `<button class="btn" data-onenote>📓 Link my OneNote page</button>`}
@@ -650,6 +658,7 @@ async function viewReader(sid, itemId) {
         <div class="reader-title">${esc(it.label)} <span class="muted">· ${nth} of ${siblings.length} · p.${it.page + 1}</span></div>
       </div>
       ${state.editMode && it.lineBoxes.length > 1 ? `<button class="btn small ${splitting ? 'primary' : ''}" data-split-toggle title="Split this item in two">✂ Split</button>` : ''}
+      <button class="btn small flag-btn ${flagOf(sid, it.id) ? 'on' : ''}" data-flag-btn title="Keep this in your question book: got it wrong, tricky, tough, revisit (F)">${flagOf(sid, it.id) ? FLAGS[flagOf(sid, it.id)][0] : '🚩'}<span class="btn-text"> ${flagOf(sid, it.id) ? FLAGS[flagOf(sid, it.id)][1] : 'Revisit'}</span></button>
       <div class="notes-tools">${note ? `${noteAnchor(note.url, '📓<span class="btn-text"> My notes</span>', 'btn small notes-btn')}<button class="icon-btn small-icon" data-notes-edit title="Change which OneNote page opens here" aria-label="Change notes link">✎</button>`
         : `<button class="btn small" data-notes-edit title="Link your OneNote notes">📓<span class="btn-text"> Link notes</span></button>`}</div>
     </header>
@@ -737,6 +746,12 @@ async function viewReader(sid, itemId) {
   crops.style.minHeight = '';
 
   const go = (id) => { if (id) location.hash = `#/r/${sid}/${encodeURIComponent(id)}`; };
+  const flagBtn = app.querySelector('[data-flag-btn]');
+  const pickFlag = () => openFlagPicker(sid, it, flagBtn, (t) => {
+    flagBtn.classList.toggle('on', !!t);
+    flagBtn.innerHTML = `${t ? FLAGS[t][0] : '🚩'}<span class="btn-text"> ${t ? FLAGS[t][1] : 'Revisit'}</span>`;
+  });
+  flagBtn.addEventListener('click', pickFlag);
   app.querySelector('[data-notes-edit]').addEventListener('click', () => editNoteLink({ sid, module: f.module, section: f.section, level: note?.level || 'module' }));
   app.querySelector('[data-split-toggle]')?.addEventListener('click', () => { state.splitItem = splitting ? null : it.id; route(); });
   document.body.classList.toggle('splitting', splitting);
@@ -792,6 +807,7 @@ async function viewReader(sid, itemId) {
     else if (e.key === 'p' || e.key === 'P') setTool(state.tool === 'pen' ? 'none' : 'pen');
     else if (e.key === 'e' || e.key === 'E') setTool(state.tool === 'eraser' ? 'none' : 'eraser');
     else if ((e.key === 'c' || e.key === 'C') && !e.metaKey && !e.ctrlKey && !document.querySelector('.copy-card')) openCopy({ doc, rec, f, it });
+    else if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey) pickFlag();
     else if ((e.key === 'b' || e.key === 'B') && !e.metaKey && !e.ctrlKey) location.hash = `#/b/${sid}/${f.module.id}?p=${it.page}`;
     else if (e.key === 'Escape') location.hash = fromBook ? state.bookReturn : `#/s/${sid}/${f.module.id}`;
   };
@@ -805,7 +821,7 @@ async function viewReader(sid, itemId) {
       // free the big drawing layers now (iPad Safari has a tight limit on canvas memory)
       crops.querySelectorAll('canvas.hl-layer, canvas.ink-layer').forEach((c) => { c.width = 0; c.height = 0; });
     }
-    document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'tool-on', 'finger-draw', 'splitting'); delete document.body.dataset.tool; unmountPad?.(); inkEnv.onChange = null; stopTimer(); };
+    document.removeEventListener('keydown', onKey); document.body.classList.remove('reading', 'tool-on', 'finger-draw', 'splitting'); delete document.body.dataset.tool; unmountPad?.(); inkEnv.onChange = null; stopTimer(); document.querySelector('.flag-pop')?._close?.(); };
 }
 
 // ---------- edit mode (join / split) ----------
@@ -1280,6 +1296,7 @@ async function viewBook(sid, mid, jump) {
       for (const k of r.ink || []) s.add(k.page);
       if (r.pad?.strokes?.length) { const f = flatOf(r.key.slice(sid.length + 1)); if (f) s.add(firstPage(f.item)); }
     }
+    for (const id of Object.keys(state.flags.get(sid) || {})) { const f = flatOf(id); if (f) s.add(firstPage(f.item)); }
     return s;
   };
   const all = bookPageList(rec, mid);
@@ -1361,6 +1378,13 @@ async function viewBook(sid, mid, jump) {
         Object.assign(mark.style, { left: css(q.x0 - 20), top: css(q.y0), height: css(Math.max(8, q.y1 - q.y0)) });
         mark.innerHTML = '<span>✓</span>';
         inner.appendChild(mark);
+      }
+      const tag = flagOf(sid, q.item.id);
+      if (tag && firstPage(q.item) === pg) {
+        const fl = document.createElement('div');
+        fl.className = `bp-flag tag-${tag}`; fl.title = FLAGS[tag][1]; fl.textContent = FLAGS[tag][0];
+        Object.assign(fl.style, { left: `${Math.max(2, (q.x0 - 46) * cssScale)}px`, top: css(q.y0 - 4) });
+        inner.appendChild(fl);
       }
       const r = recs.get(pkey(sid, q.item.id));
       if (r?.pad?.strokes?.length && firstPage(q.item) === pg) {
@@ -1498,6 +1522,7 @@ async function viewBook(sid, mid, jump) {
         <button class="btn small" data-m="copy">📋 Copy</button>
         <a class="btn small" data-m="ask" href="${CHATGPT}" target="_blank" rel="noopener">💬 ChatGPT</a>
         <button class="btn small" data-m="done">${done ? '↺ Not done' : '✓ Done'}</button>
+        <button class="btn small" data-m="flag">${flagOf(sid, it.id) ? `${FLAGS[flagOf(sid, it.id)][0]} ${FLAGS[flagOf(sid, it.id)][1]}` : '🚩 Revisit'}</button>
       </div>`;
     document.body.appendChild(menu);
     const w = menu.offsetWidth, h = menu.offsetHeight;
@@ -1512,6 +1537,7 @@ async function viewBook(sid, mid, jump) {
       const m = b.dataset.m;
       if (m === 'ask') { if (askQ) writeClip(askQ); closeMenu(); return; }
       e.preventDefault();
+      if (m === 'flag') { openFlagPicker(sid, it, b, () => { closeMenu(); redecorate(); }); return; }
       closeMenu();
       if (m === 'note') openNote(f);
       else if (m === 'copy') openCopy({ doc, rec, f, it });
@@ -1628,6 +1654,223 @@ async function viewBook(sid, mid, jump) {
     document.body.classList.remove('reading', 'book-reading', 'tool-on', 'finger-draw');
     delete document.body.dataset.tool;
   };
+}
+
+// ---------- question book: the questions (or any item) you tagged to revisit before the exam ----------
+// Tags are kept per subject in meta "flags:<subject>" = { itemId: { tag, at } }, so they are in backups.
+const FLAGS = { wrong: ['❌', 'Got it wrong'], tricky: ['🧩', 'Tricky'], tough: ['🔥', 'Tough'], revisit: ['🔁', 'Revisit'] };
+const flagOf = (sid, id) => state.flags.get(sid)?.[id]?.tag || null;
+async function setFlag(sid, id, tag) {
+  const all = { ...(state.flags.get(sid) || {}) };
+  if (tag) all[id] = { tag, at: new Date().toISOString() }; else delete all[id];
+  state.flags.set(sid, all);
+  await db.meta(`flags:${sid}`, all);
+}
+const flagCount = (sid, mid) => Object.keys(state.flags.get(sid) || {}).filter((id) => {
+  const f = state.subjects.get(sid)?.flat[state.subjects.get(sid).index.get(id)];
+  return f && (!mid || f.module.id === mid);
+}).length;
+// The case vignette a practice question belongs to (the case item before it in the same part).
+function caseOf(f) {
+  if (f.item.kind !== 'question') return null;
+  const items = f.node.items, i = items.indexOf(f.item);
+  for (let j = i - 1; j >= 0; j--) if (items[j].kind === 'case') return items[j];
+  return null;
+}
+// A small chooser next to a button: which tag, or take it out of the question book.
+function openFlagPicker(sid, it, anchor, onChange) {
+  document.querySelector('.flag-pop')?._close?.();
+  const cur = flagOf(sid, it.id);
+  const pop = document.createElement('div');
+  pop.className = 'flag-pop card';
+  pop.innerHTML = `<div class="small muted">Keep <b>${esc(it.label)}</b> in your 🚩 question book as:</div>
+    <div class="flag-opts">${Object.entries(FLAGS).map(([k, [ic, lb]]) => `<button class="btn small ${cur === k ? 'primary' : ''}" data-flag="${k}">${ic} ${lb}</button>`).join('')}
+    ${cur ? '<button class="btn small" data-flag="">✓ Revised: take it out</button>' : ''}</div>`;
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+  pop.style.top = `${r.bottom + 8 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 8) : r.bottom + 8}px`;
+  const outside = (e) => { if (!pop.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) close(); };
+  const close = () => { pop.remove(); document.removeEventListener('pointerdown', outside, true); };
+  pop._close = close;
+  document.addEventListener('pointerdown', outside, true);
+  pop.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-flag]');
+    if (!b) return;
+    close();
+    await setFlag(sid, it.id, b.dataset.flag || null);
+    onChange?.(b.dataset.flag || null);
+  });
+}
+const flagBadge = (tag) => (tag ? `<span class="flag-badge tag-${tag}" title="${FLAGS[tag][1]}">${FLAGS[tag][0]}</span>` : '');
+
+async function viewQuestions(sid, mid) {
+  const seq = routeSeq;
+  const only = state.qTag || '';
+  const subs = sid ? [state.subjects.get(sid)].filter(Boolean) : [...state.subjects.values()];
+  if (sid && !subs.length) { location.hash = '#/'; return; }
+  const mod = mid ? subs[0].tree.modules.find((m) => m.id === mid) : null;
+  const all = [];
+  for (const rec of subs) for (const f of rec.flat) {
+    const tag = flagOf(rec.id, f.item.id);
+    if (tag && (!mid || f.module.id === mid)) all.push({ rec, f, tag });
+  }
+  const counts = Object.fromEntries(Object.keys(FLAGS).map((k) => [k, all.filter((e) => e.tag === k).length]));
+  const entries = only ? all.filter((e) => e.tag === only) : all;
+  const scope = mod ? `LM${mod.num} ${esc(mod.title)}` : sid ? esc(subs[0].title) : 'All subjects';
+  const crumbs = [['Library', '#/']];
+  if (sid) crumbs.push([subs[0].title, `#/s/${sid}`]);
+  if (mod) crumbs.push([`LM ${mod.num}`, `#/s/${sid}/${mid}`]);
+  crumbs.push(['Question book']);
+  let lastGroup = '';
+  const cards = entries.map((e, i) => {
+    const { rec, f, tag } = e;
+    const group = `${rec.title} › LM${f.module.num} ${f.module.title}`;
+    const head = group !== lastGroup ? `<h2 class="section-title qb-group">${esc(group)}</h2>` : '';
+    lastGroup = group;
+    const cs = caseOf(f);
+    return `${head}<section class="card qb-entry" data-e="${i}">
+      <div class="qb-head"><span class="qb-tag tag-${tag}" data-tag-label>${FLAGS[tag][0]} ${FLAGS[tag][1]}</span>
+        <b>${esc(f.item.label)}</b><span class="muted small">${esc(f.section.title)}${f.node !== f.section ? ` › ${esc(f.node.title)}` : ''} · p.${f.item.page + 1}</span>
+        <span class="grow"></span><a class="btn small" href="#/r/${rec.id}/${encodeURIComponent(f.item.id)}">Open in reader</a></div>
+      ${cs ? `<button class="btn small qb-toggle" data-show="case">Show the case (${esc(cs.label)})</button><div class="page-crops" data-case hidden></div>` : ''}
+      <div class="page-crops" data-q><div class="loading small">…</div></div>
+      ${f.item.solution ? '<button class="btn small qb-toggle" data-show="sol">Show solution</button><div class="page-crops" data-sol hidden></div>' : ''}
+      <div class="qb-actions">${Object.entries(FLAGS).map(([k, [ic, lb]]) => `<button class="chip ${k === tag ? 'on' : ''}" data-set="${k}" title="${lb}">${ic} ${lb}</button>`).join('')}
+        <button class="btn small" data-revised>✓ Revised: take it out</button></div>
+    </section>`;
+  }).join('');
+  const chip = (k, label, n) => `<button class="chip ${only === k ? 'on' : ''}" data-only="${k}">${label} <b>${n}</b></button>`;
+  app.innerHTML = shell(`<div class="module-head"><div><div class="eyebrow">${scope}</div><h1>🚩 My question book</h1>
+      <p class="muted">${all.length ? `${all.length} item${all.length === 1 ? '' : 's'} to go over again before the exam.` : 'Nothing here yet.'}</p></div>
+      <div class="module-actions">${entries.length ? '<button class="btn primary" data-qpdf>⬇️ Save as PDF</button>' : ''}</div></div>
+    ${all.length ? `<div class="qb-filters">${chip('', 'All', all.length)}${Object.entries(FLAGS).map(([k, [ic, lb]]) => chip(k, `${ic} ${lb}`, counts[k])).join('')}</div>` : ''}
+    ${sid ? `<p class="small"><a href="#/q">See all subjects</a>${mid ? ` · <a href="#/q/${sid}">All of ${esc(subs[0].title)}</a>` : ''}</p>` : ''}
+    ${entries.length ? `<div class="qb-list">${cards}</div>` : `<div class="empty card"><p>${all.length ? 'None with this tag.' : 'While you practise, tap <b>🚩 Revisit</b> at the top of the reader (or press <b>F</b>) on any question you got wrong, found tricky or tough, or want to see again. You can also tag knowledge checks, examples and paragraphs. They all collect here, with their case and solution, and you can save them as a PDF.'}</p></div>`}`, { crumbs });
+  app.querySelectorAll('[data-only]').forEach((b) => b.addEventListener('click', () => { state.qTag = b.dataset.only; route(); }));
+  if (!entries.length) return;
+
+  // draw each question as it comes near (and let it go again far away, to save memory)
+  const drawn = new Set();
+  const draw = async (card) => {
+    const e = entries[+card.dataset.e];
+    drawn.add(card);
+    const doc = await getDoc(e.rec.bookId);
+    const key = pkey(e.rec.id, e.f.item.id);
+    const marks = (await db.get('highlights', key)) || { key, marks: [] };
+    if (seq !== routeSeq || !drawn.has(card)) return;
+    await drawCrops(card.querySelector('[data-q]'), doc, e.rec.bookId, e.f.item.regions, e.f.item, marks, e.rec.tree.columns);
+  };
+  const forget = (card) => {
+    if (!drawn.delete(card)) return;
+    card.querySelectorAll('canvas').forEach((c) => { c.width = 0; c.height = 0; });
+    card.querySelectorAll('.page-crops').forEach((c) => { c.innerHTML = ''; });
+    card.querySelector('[data-q]').innerHTML = '<div class="loading small">…</div>';
+    card.querySelectorAll('.qb-toggle').forEach((b) => { b.textContent = b.textContent.replace(/^Hide/, 'Show'); });
+    card.querySelectorAll('[data-case], [data-sol]').forEach((c) => { c.hidden = true; });
+  };
+  let queue = Promise.resolve();
+  const io = new IntersectionObserver((list) => {
+    for (const x of list) {
+      if (x.isIntersecting && !drawn.has(x.target)) queue = queue.then(() => draw(x.target)).catch(() => {});
+      else if (!x.isIntersecting) forget(x.target);
+    }
+  }, { rootMargin: '120% 0px' });
+  app.querySelectorAll('.qb-entry').forEach((c) => io.observe(c));
+  app.querySelector('.qb-list').addEventListener('click', async (ev) => {
+    const card = ev.target.closest('.qb-entry');
+    if (!card) return;
+    const e = entries[+card.dataset.e];
+    const show = ev.target.closest('[data-show]');
+    if (show) {
+      const box = card.querySelector(show.dataset.show === 'case' ? '[data-case]' : '[data-sol]');
+      box.hidden = !box.hidden;
+      show.textContent = show.textContent.replace(box.hidden ? /^Hide/ : /^Show/, box.hidden ? 'Show' : 'Hide');
+      if (!box.hidden && !box.childElementCount) {
+        const doc = await getDoc(e.rec.bookId);
+        const cs = caseOf(e.f);
+        if (show.dataset.show === 'case') {
+          const key = pkey(e.rec.id, cs.id);
+          await drawCrops(box, doc, e.rec.bookId, cs.regions, cs, (await db.get('highlights', key)) || { key, marks: [] }, e.rec.tree.columns);
+        } else await drawCrops(box, doc, e.rec.bookId, e.f.item.solution, null, null, e.rec.tree.columns);
+      }
+      return;
+    }
+    const set = ev.target.closest('[data-set]');
+    if (set) {
+      await setFlag(e.rec.id, e.f.item.id, set.dataset.set);
+      e.tag = set.dataset.set;
+      card.querySelectorAll('[data-set]').forEach((b) => b.classList.toggle('on', b === set));
+      const lab = card.querySelector('[data-tag-label]');
+      lab.className = `qb-tag tag-${e.tag}`; lab.textContent = `${FLAGS[e.tag][0]} ${FLAGS[e.tag][1]}`;
+      return;
+    }
+    if (ev.target.closest('[data-revised]')) {
+      const was = e.tag;
+      await setFlag(e.rec.id, e.f.item.id, null);
+      io.unobserve(card); forget(card);
+      card.classList.add('qb-gone');
+      card.dataset.html = card.innerHTML;
+      card.innerHTML = `<p class="small">✓ <b>${esc(e.f.item.label)}</b> is out of your question book. <button class="btn small" data-undo-revised="${was}">Undo</button></p>`;
+      return;
+    }
+    const undo = ev.target.closest('[data-undo-revised]');
+    if (undo) {
+      await setFlag(e.rec.id, e.f.item.id, undo.dataset.undoRevised);
+      card.innerHTML = card.dataset.html; card.classList.remove('qb-gone');
+      io.observe(card);
+    }
+  });
+  app.querySelector('[data-qpdf]').addEventListener('click', () => exportQuestionPdf(entries.filter((e) => flagOf(e.rec.id, e.f.item.id)), sid ? subs[0].title : 'All subjects', mod));
+  leaveView = () => { io.disconnect(); drawn.clear(); document.querySelector('.flag-pop')?._close?.(); };
+}
+
+async function exportQuestionPdf(entries, scopeTitle, mod) {
+  if (document.querySelector('.pdf-card') || !entries.length) return;
+  const name = fileName(`Question book - ${scopeTitle}${mod ? ` - LM${mod.num}` : ''}`);
+  const overlay = document.createElement('div');
+  overlay.className = 'modal';
+  overlay.innerHTML = `<div class="modal-card pdf-card" role="dialog" aria-label="Save as PDF">
+    <div class="copy-head"><h3>⬇️ Question book PDF</h3><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <p class="small">${entries.length} item${entries.length === 1 ? '' : 's'}, cut out of the book with your highlights, each with its tag and (for case questions) the case first. <b>Answers are at the back</b>, so you can try them again first.</p>
+    <p class="muted small">Made here on the iPad; nothing is uploaded. For your own study only.</p>
+    <p class="copy-msg" data-pdf-msg></p>
+    <div class="copy-actions"><button class="btn primary" data-pdf-go>Make the PDF</button></div></div>`;
+  document.body.appendChild(overlay);
+  const msg = overlay.querySelector('[data-pdf-msg]'), go = overlay.querySelector('[data-pdf-go]');
+  let file = null, working = false;
+  overlay.addEventListener('click', async (e) => {
+    if ((e.target === overlay || e.target.closest('[data-close]')) && !working) { overlay.remove(); return; }
+    if (!e.target.closest('[data-pdf-go]')) return;
+    if (file) { await saveFiles([file], name); return; }
+    working = true; go.disabled = true; msg.className = 'copy-msg';
+    try {
+      const { makeQuestionPdf } = await import('./bookpdf.js');
+      const books = new Map();
+      for (const e of entries) if (!books.has(e.rec.bookId)) books.set(e.rec.bookId, (await db.get('books', e.rec.bookId)).pdf);
+      const marksOf = async (sid, it) => (await db.get('highlights', pkey(sid, it.id))) || {};
+      const items = [];
+      for (const e of entries) {
+        const { rec, f } = e;
+        const cs = caseOf(f);
+        const parts = [];
+        if (cs) parts.push({ label: cs.label, regions: cs.regions, marks: await marksOf(rec.id, cs) });
+        parts.push({ label: cs ? f.item.label : '', regions: f.item.regions, marks: await marksOf(rec.id, f.item) });
+        items.push({ bookId: rec.bookId, columns: rec.tree.columns, tag: FLAGS[e.tag][1], tagKey: e.tag,
+          title: `${f.item.label} - ${rec.title}, LM${f.module.num} ${f.section.title}, p.${f.item.page + 1}`, short: `${f.item.label} - LM${f.module.num} ${f.section.title}`,
+          parts, answer: f.item.solution || null });
+      }
+      const res = await makeQuestionPdf({ books, title: `Question book - ${scopeTitle}${mod ? `, LM${mod.num} ${mod.title}` : ''}`, items, onProgress: (t) => { msg.textContent = t; } });
+      file = { blob: new Blob([res.data], { type: 'application/pdf' }), name: `${name}.pdf`, type: 'application/pdf' };
+      msg.className = 'copy-msg ok';
+      msg.textContent = `Ready: ${res.items} items on ${res.pages} pages, ${res.answers} answer${res.answers === 1 ? '' : 's'} at the back (${(res.data.length / 1048576).toFixed(1)} MB).`;
+      go.textContent = 'Save / share the PDF';
+    } catch (err) {
+      console.error(err);
+      msg.className = 'copy-msg bad';
+      msg.textContent = `Couldn't make the PDF: ${err.message || err}.`;
+    } finally { working = false; go.disabled = false; }
+  });
 }
 
 // ---------- settings ----------

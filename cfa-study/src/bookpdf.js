@@ -115,3 +115,109 @@ function addNotePages(out, note, W, H, k) {
     page.pushOperators(k.popGraphicsState());
   }
 }
+
+// The question book: each tagged item cut out of the book (with its case first, and your highlights), then the
+// answers at the back so you can try the questions again before looking.
+// items: [{ bookId, columns, tag, tagKey, title, short, parts: [{ label, regions, marks }], answer: regions|null }]
+const TAG_RGB = { wrong: [0.78, 0.2, 0.2], tricky: [0.55, 0.35, 0.75], tough: [0.85, 0.45, 0.1], revisit: [0.18, 0.45, 0.75] };
+export async function makeQuestionPdf({ books, title, items, onProgress = () => {} }) {
+  const L = await import('../vendor/pdf-lib.min.mjs');
+  const { PDFDocument, StandardFonts, BlendMode, LineCapStyle, LineJoinStyle, rgb, pushGraphicsState, popGraphicsState, setLineJoin } = L;
+  onProgress('Opening the books…');
+  const srcs = new Map();
+  for (const [id, bytes] of books) srcs.set(id, await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }));
+  const out = await PDFDocument.create();
+  out.setTitle(safe(title)); out.setCreator('The Study Journal'); out.setProducer('The Study Journal');
+  const font = await out.embedFont(StandardFonts.Helvetica);
+  const bold = await out.embedFont(StandardFonts.HelveticaBold);
+  const first = srcs.values().next().value.getPage(0).getSize();
+  const W = first.width, H = first.height, M = 46, CW = W - M * 2;
+  let page = null, y = 0;
+  const newPage = () => { page = out.addPage([W, H]); y = H - M; };
+  const need = (h) => { if (!page || y - h < M) newPage(); };
+  const text = (s, size, f, color = rgb(0.17, 0.14, 0.13)) => {
+    for (const line of wrap(safe(s), f, size, CW)) { need(size + 6); page.drawText(line, { x: M, y: y - size, size, font: f, color }); y -= size + 5; }
+  };
+  // a slice of a book page, cut to the text column, scaled to fit, with highlights and pen marks drawn on
+  const crop = async (src, columns, reg, marks) => {
+    if (reg.page >= src.getPageCount()) return;
+    const sp = src.getPage(reg.page);
+    const box = sp.getCropBox(), top = box.y + box.height;
+    const col = columns ? columns[reg.page % 2] : [54, box.width - 54];
+    const cx0 = Math.max(0, col[0] - 10), cx1 = Math.min(box.width, col[1] + 10);
+    const s = Math.min(1, CW / (cx1 - cx0));
+    let y0 = Math.max(0, reg.y0 - 3);
+    const yEnd = Math.min(box.height, reg.y1 + 3);
+    while (y0 < yEnd - 1) {
+      need(Math.min((yEnd - y0) * s, 60));
+      const room = (y - M) / s;
+      const y1 = Math.min(yEnd, y0 + room);
+      const emb = await out.embedPage(sp, { left: box.x + cx0, right: box.x + cx1, bottom: top - y1, top: top - y0 });
+      const X = M + (CW - (cx1 - cx0) * s) / 2, Y = y - (y1 - y0) * s;
+      page.drawPage(emb, { x: X, y: Y, xScale: s, yScale: s });
+      const mx = (vx) => X + (vx - cx0) * s, my = (vy) => y - (vy - y0) * s;
+      for (const m of marks?.marks || []) {
+        if (m.page !== reg.page || m.y1 <= y0 || m.y0 >= y1) continue;
+        const c = rgba(HL_COLORS[m.color] || HL_COLORS.yellow);
+        const a = Math.max(m.y0, y0), b = Math.min(m.y1, y1);
+        page.drawRectangle({ x: mx(m.x0), y: my(b), width: (m.x1 - m.x0) * s, height: (b - a) * s, color: rgb(c.r, c.g, c.b), opacity: Math.min(1, c.a + 0.12), blendMode: BlendMode.Multiply });
+      }
+      const ink = (marks?.ink || []).filter((k) => k.page === reg.page && k.pts?.length > 1 && k.pts.some(([, py]) => py >= y0 && py <= y1));
+      if (ink.length) {
+        page.pushOperators(pushGraphicsState(), setLineJoin(LineJoinStyle.Round));
+        for (const k of ink) {
+          const c = hex(PEN_COLORS[k.color] || PEN_COLORS.ink);
+          page.drawSvgPath(svgPath(k.pts.map(([px, py]) => [px - cx0, py - y0])), { x: X, y, scale: s, borderColor: rgb(c.r, c.g, c.b), borderWidth: k.w, borderLineCap: LineCapStyle.Round });
+        }
+        page.pushOperators(popGraphicsState());
+      }
+      y = Y - 6;
+      y0 = y1;
+      if (y0 < yEnd - 1) newPage();
+    }
+  };
+
+  // cover
+  newPage();
+  y = H - 130;
+  for (const line of wrap(safe(title), bold, 24, CW)) { page.drawText(line, { x: M, y, size: 24, font: bold, color: rgb(0.17, 0.14, 0.13) }); y -= 30; }
+  const tally = {};
+  for (const it of items) tally[it.tag] = (tally[it.tag] || 0) + 1;
+  page.drawText(safe(`${items.length} item${items.length === 1 ? '' : 's'} to revisit: ${Object.entries(tally).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ')}`), { x: M, y: y - 6, size: 12, font, color: rgb(0.45, 0.4, 0.36) });
+  page.drawText(safe('Answers are at the back.'), { x: M, y: y - 26, size: 12, font, color: rgb(0.45, 0.4, 0.36) });
+  page.drawText(safe(`Made with The Study Journal on ${new Date().toLocaleDateString()}. For your own study only.`), { x: M, y: 40, size: 9, font, color: rgb(0.55, 0.5, 0.46) });
+  page = null;
+
+  let n = 0;
+  for (const it of items) {
+    n++;
+    onProgress(`Question ${n} of ${items.length}…`);
+    const src = srcs.get(it.bookId);
+    need(60);
+    const tc = TAG_RGB[it.tagKey] || [0.3, 0.3, 0.3];
+    text(`${n}. [${it.tag}]`, 10, bold, rgb(...tc));
+    text(it.title, 10, bold);
+    for (const part of it.parts) {
+      if (part.label && it.parts.length > 1) text(part.label, 9, font, rgb(0.45, 0.4, 0.36));
+      for (const reg of part.regions) await crop(src, it.columns, reg, part.marks);
+    }
+    y -= 14;
+  }
+  // answers
+  const withAnswers = items.map((it, i) => ({ it, i })).filter((x) => x.it.answer?.length);
+  if (withAnswers.length) {
+    newPage();
+    text('Answers', 20, bold);
+    y -= 8;
+    for (const { it, i } of withAnswers) {
+      onProgress(`Answer ${i + 1}…`);
+      need(50);
+      text(`${i + 1}. ${it.short}`, 10, bold);
+      for (const reg of it.answer) await crop(srcs.get(it.bookId), it.columns, reg, null);
+      y -= 12;
+    }
+  }
+  onProgress('Saving the file…');
+  const data = await out.save({ useObjectStreams: true });
+  return { data, items: items.length, answers: withAnswers.length, pages: out.getPageCount() };
+}

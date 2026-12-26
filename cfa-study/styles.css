@@ -579,3 +579,28 @@ body.dark .book-jump { background: rgba(14, 16, 36, .9); }
   .ink-bar .tool { padding: 0 .32rem; min-height: 38px; }
   .ink-colors { margin-left: .1rem; gap: .2rem; }
 }
+
+/* ---------- question book: questions tagged to revisit ---------- */
+.flag-pop { position: fixed; z-index: 60; width: min(360px, calc(100vw - 16px)); padding: .7rem .8rem; box-shadow: 0 10px 34px rgba(0,0,0,.22); }
+.flag-opts { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; }
+.flag-btn.on { background: #fff3e6; border-color: #e0b98a; }
+.flag-badge { margin-left: .35rem; font-size: .85em; }
+@media (max-width: 700px) { .flag-btn .btn-text { display: none; } }
+.qb-home { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; text-decoration: none; color: inherit; margin-bottom: 1rem; }
+.qb-home .btn { margin-left: auto; }
+.qb-filters { display: flex; flex-wrap: wrap; gap: .4rem; margin: .2rem 0 1rem; }
+.qb-filters .chip.on, .qb-actions .chip.on { background: var(--navy); color: #fff; }
+.qb-group { margin-top: 1.4rem; }
+.qb-entry { margin-bottom: 1rem; }
+.qb-head { display: flex; align-items: baseline; gap: .5rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.qb-head a.btn { text-decoration: none; }
+.qb-tag { font-size: .8rem; font-weight: 600; padding: .15rem .55rem; border-radius: 999px; background: #efe6d6; }
+.tag-wrong.qb-tag { background: #f8dcdc; color: #9b2424; } .tag-tricky.qb-tag { background: #ebe0f6; color: #5d3a8a; }
+.tag-tough.qb-tag { background: #fbe3cf; color: #9a4a0c; } .tag-revisit.qb-tag { background: #dce9f7; color: #24548a; }
+.qb-entry .page-crops { margin: .5rem 0; }
+.qb-toggle { margin-top: .3rem; }
+.qb-actions { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin-top: .7rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+.qb-actions .btn { margin-left: auto; }
+.qb-gone { opacity: .75; }
+.bp-flag { position: absolute; z-index: 3; width: 28px; height: 28px; border-radius: 50%; background: #fffdf8; border: 1px solid var(--line); box-shadow: 0 2px 8px rgba(60,40,20,.15); font-size: 14px; line-height: 26px; text-align: center; pointer-events: none; }
+body.dark .qb-tag { filter: brightness(.9); }

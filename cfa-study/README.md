@@ -40,6 +40,7 @@ It needs no login, no server and no AI. Your books and progress stay in the iPad
 | Copy a paragraph's text (all or chosen lines, optionally with the solution or an "explain this" question) to paste into ChatGPT | Done |
 | Book view: scroll a whole subject or module as the book, with every highlight, pen mark, ✓ and note on the pages; mark and write right there | Done |
 | Save as PDF: the book pages with your highlights and pen marks drawn on, and your writing spaces as lined pages (made on the iPad, offline) | Done |
+| Question book: tag questions (or any item) Got it wrong / Tricky / Tough / Revisit; see them with case and solution; PDF with answers at the back | Done |
 
 ## Use it on the iPad
 
@@ -83,6 +84,11 @@ The app has to be served over HTTPS once so Safari can install it. After that it
   - **Tap a paragraph** for a small menu: *Open in reader*, *✍️ Writing* (its writing space), *📋 Copy*, *💬 ChatGPT*, *✓ Done*. From the reader, **←📖** takes you back to the same place in the book.
   - **🖍️ Highlight, ✏️ Pen, 🧽 Eraser, ↶ Undo** work here too (Apple Pencil highlights by itself). What you add is saved with the paragraph it's on, so it shows in the reader as well. Marks outside any paragraph (exhibits, solutions) are saved with that page.
   - **⬇️ Save as PDF** makes a PDF of the pages you're looking at (whole subject, one module, or only your marked pages) with your highlights and pen marks drawn on them. Each writing space comes as a lined page right after its paragraph's page. Then *Save to Files*, or open it in GoodNotes, Notability or Books. It's made on the iPad (no internet, nothing uploaded). It's a copy of your book, so keep it for your own study.
+- **🚩 Question book:** in the reader, tap **🚩 Revisit** at the top (or press **F**) and pick **❌ Got it wrong**, **🧩 Tricky**, **🔥 Tough** or **🔁 Revisit**. Works on practice questions, cases, knowledge checks, examples and paragraphs (also from the paragraph menu in the Book view).
+  - Open it from the Library (*🚩 My question book*), or *🚩 Question book* on a subject or module page.
+  - Each item is shown as it is in the book, with your highlights. Case questions have *Show the case*; practice questions have *Show solution*. Filter by tag at the top. Change a tag with the chips under it, or tap *✓ Revised: take it out* once you've got it (*Undo* is right there).
+  - **⬇️ Save as PDF** makes a question book: each item with its tag (and its case first), and **all the answers at the back**, so you can try them again before checking.
+  - The tags are in your backup file. Tagged items show their tag in the module list and in the Book view.
 - **My highlights & writing** (on each module page) collects all your highlighted lines and pen notes as short cut-outs. Use it when writing notes in OneNote.
 - **Today:** reading minutes fill in from the reader timer (type your own to override). Add practice minutes, questions attempted and correct, and a note. Log each video with its subject, module, lesson and minutes. Everything saves as you type.
 - **Calendar:** each day shows its total time and a reading / video / practice bar. Tap a day to see or edit it.
